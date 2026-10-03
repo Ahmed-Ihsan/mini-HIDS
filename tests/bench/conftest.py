@@ -1,0 +1,70 @@
+"""In-memory benchmark fixtures: no raw files, no processed data."""
+from __future__ import annotations
+
+import numpy as np
+import polars as pl
+import pytest
+
+from hids.bench.runner import RunContext
+from hids.config import load_config
+from hids.features.store import Seq, SequenceStore
+from hids.features.windows import make_windows
+from hids.models.registry import REGISTRY
+from hids.paths import Paths
+
+_NORMAL_CODES = 10   # normals use codes 0..9, attacks use 10..14
+_LEN = 120
+
+
+def _seq(codes: np.ndarray, label: int) -> Seq:
+    return Seq(event_idx=np.arange(len(codes), dtype=np.int64), codes=codes.astype(np.int32),
+               labels=np.full(len(codes), label, dtype=np.int8), ts=None)
+
+
+def _build(tmp_path, n_normal, n_attack, split_of):
+    cfg = load_config()
+    rng = np.random.default_rng(0)
+    codebook = [f"sc_{i}" for i in range(_NORMAL_CODES + 5)]
+    store = SequenceStore(codebook=codebook)
+    rows = []
+    for kind, n in (("normal", n_normal), ("attack", n_attack)):
+        for i in range(n):
+            tid_name = f"{kind}_{i:02d}"
+            off = int(rng.integers(0, 10))
+            base = np.arange(_LEN) + off
+            codes = base % 10 if kind == "normal" else 10 + base % 5
+            store.seqs[(tid_name, 1)] = _seq(codes, 0 if kind == "normal" else 1)
+            store.trace_meta[tid_name] = dict(
+                source="adfa", scenario="adfa", session_id=tid_name,
+                attack_type="adduser" if kind == "attack" else None, label_source="trace")
+            rows.append((tid_name, split_of(kind, i), kind))
+    splits = pl.DataFrame(rows, schema={"trace_id": pl.String, "split": pl.String,
+                                        "role": pl.String}, orient="row"
+                          ).with_columns(dataset=pl.lit("adfa")).sort("trace_id")
+    windows = make_windows(store, splits, 100, cfg)
+    return RunContext(paths=Paths(tmp_path), cfg=cfg, store=store, windows={100: windows},
+                      registry=REGISTRY, code_version="test", is_dirty=False,
+                      fingerprint="fp", splits=splits)
+
+
+def _std(kind, i):
+    n = 24 if kind == "normal" else 12      # of 40 normal / 20 attack
+    v = 8 if kind == "normal" else 4
+    return "train" if i < n else ("val" if i < n + v else "test")
+
+
+@pytest.fixture
+def tiny_ctx(tmp_path):
+    return _build(tmp_path, 40, 20, _std)
+
+
+@pytest.fixture
+def tiny_ctx_no_attacks(tmp_path):
+    return _build(tmp_path, 40, 0, _std)
+
+
+@pytest.fixture
+def tiny_ctx_val_attacks_only(tmp_path):
+    """Attacks only in val: the test split is single-class (all normal)."""
+    return _build(tmp_path, 40, 20,
+                  lambda kind, i: "val" if kind == "attack" else _std(kind, i))

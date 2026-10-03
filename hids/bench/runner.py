@@ -1,0 +1,214 @@
+"""Sequential, resumable benchmark runner.
+
+Leakage rules: unsupervised fit sees only split=train/role=normal; supervised fit sees
+only split=train; thresholds come from validation only (thr_fpr from NORMAL validation
+windows); test labels feed metrics only.
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+import traceback
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+
+from hids.bench.metrics import evaluate_scores
+from hids.bench.provenance import RunSpec, lib_versions, run_id
+from hids.bench.thresholds import threshold_f1, threshold_fpr
+from hids.config import Config
+from hids.features.build import build_features
+from hids.features.store import SequenceStore
+from hids.features.windows import window_codes
+from hids.models.spec import make_detector
+from hids.paths import Paths
+
+RESULT_KEYS = (
+    "run_id", "experiment", "dataset", "scenario", "modality", "paradigm", "family", "model",
+    "feature_set", "window_size", "seed", "status", "error", "degenerate_scores", "attempt",
+    "preprocessing", "class_weight_used", "n_train_samples", "n_features", "train_time_s",
+    "infer_time_per_window_ms", "pr_auc", "roc_auc", "thr_fpr", "thr_f1", "tpr_at_fpr",
+    "fpr_val_at_fpr", "fpr_test_at_fpr", "precision_at_fpr", "f1_at_fpr", "tpr_at_f1",
+    "fpr_val_at_f1", "fpr_test_at_f1", "precision_at_f1", "f1_at_f1", "code_version",
+    "is_dirty", "data_fingerprint", "lib_versions", "started_at", "finished_at")
+
+_S, _F, _I, _B = pl.String, pl.Float64, pl.Int64, pl.Boolean
+RESULT_SCHEMA = {k: _F for k in RESULT_KEYS}
+RESULT_SCHEMA.update({k: _S for k in (
+    "run_id", "experiment", "dataset", "scenario", "modality", "paradigm", "family", "model",
+    "feature_set", "status", "error", "preprocessing", "code_version", "data_fingerprint",
+    "lib_versions", "started_at", "finished_at")})
+RESULT_SCHEMA.update({k: _I for k in ("window_size", "seed", "attempt", "n_train_samples",
+                                      "n_features")})
+RESULT_SCHEMA.update({k: _B for k in ("degenerate_scores", "class_weight_used", "is_dirty")})
+
+
+@dataclass
+class RunContext:
+    paths: Paths
+    cfg: Config
+    store: SequenceStore
+    windows: dict[int, pl.DataFrame]
+    registry: dict
+    code_version: str
+    is_dirty: bool
+    fingerprint: str
+    splits: pl.DataFrame
+
+
+@dataclass
+class BatchSummary:
+    executed: int
+    skipped_existing: int
+    failed: int
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _scenario(dataset: str) -> str | None:
+    if dataset.startswith("lidds/"):
+        return dataset.split("lidds/", 1)[1]
+    return "adfa" if dataset == "adfa" else None
+
+
+def _row(spec: RunSpec, ctx: RunContext, status: str, started_at: str, *, error=None,
+         **fields) -> dict:
+    """The single constructor of result rows, so every status has the same keys."""
+    row = dict.fromkeys(RESULT_KEYS)
+    model = ctx.registry.get(spec.model)
+    row.update(
+        run_id=run_id(spec, ctx.code_version, ctx.fingerprint),
+        experiment=spec.experiment, dataset=spec.dataset, scenario=_scenario(spec.dataset),
+        modality=spec.modality, paradigm=spec.paradigm,
+        family=model.family if model else None, model=spec.model,
+        feature_set=spec.feature_set, window_size=spec.window_size, seed=spec.seed,
+        status=status, error=error, attempt=1, code_version=ctx.code_version,
+        is_dirty=ctx.is_dirty, data_fingerprint=ctx.fingerprint,
+        lib_versions=json.dumps(lib_versions(), sort_keys=True),
+        started_at=started_at, finished_at=_now())
+    unknown = set(fields) - set(RESULT_KEYS)
+    if unknown:
+        raise KeyError(f"unknown result keys {sorted(unknown)}")
+    row.update(fields)
+    return row
+
+
+def _select(w: pl.DataFrame, split: str, roles: list[str]) -> pl.DataFrame:
+    return w.filter((pl.col("split") == split) & pl.col("role").is_in(roles))
+
+
+def execute_run(spec: RunSpec, ctx: RunContext) -> tuple[dict, pl.DataFrame | None]:
+    started = _now()
+    try:
+        return _execute(spec, ctx, started)
+    except Exception as e:
+        tb = "".join(traceback.format_exc().splitlines(keepends=True)[-20:])
+        return _row(spec, ctx, "failed", started, error=f"{type(e).__name__}: {e}\n{tb}"), None
+
+
+def _execute(spec: RunSpec, ctx: RunContext, started: str) -> tuple[dict, pl.DataFrame | None]:
+    model = ctx.registry[spec.model]
+    supervised = spec.paradigm == "supervised"
+    w = ctx.windows[spec.window_size].filter(pl.col("dataset") == spec.dataset)
+    if supervised:
+        fit = _select(w, "train", ["normal", "attack"])
+        n_attack = (ctx.splits.filter((pl.col("role") == "attack")
+                                      & (pl.col("dataset") == spec.dataset))
+                    ["trace_id"].n_unique())
+        if n_attack < 3 or not (fit["label"] == 1).any():
+            return _row(spec, ctx, "skipped_insufficient_data", started,
+                        error=None, n_train_samples=fit.height), None
+    else:
+        fit = _select(w, "train", ["normal"])
+    val = _select(w, "val", ["normal", "attack"])
+    test = _select(w, "test", ["normal", "attack"])
+
+    Xtr, Xva, Xte, _ = build_features(
+        spec.feature_set, spec.window_size, window_codes(ctx.store, fit),
+        window_codes(ctx.store, val), window_codes(ctx.store, test))
+    det, prep = make_detector(model, spec.seed)
+    t0 = time.perf_counter()
+    det.fit(Xtr, fit["label"].to_numpy() if supervised else None)
+    train_time = time.perf_counter() - t0
+
+    t0 = time.perf_counter()
+    s_val, s_test = np.asarray(det.score(Xva)), np.asarray(det.score(Xte))
+    n_eval = val.height + test.height
+    infer_ms = (time.perf_counter() - t0) / max(n_eval, 1) * 1000
+
+    y_val, y_test = val["label"].to_numpy(), test["label"].to_numpy()
+    normal_val = s_val[y_val == 0]
+    thr_fpr = threshold_fpr(normal_val, ctx.cfg.fpr_quantile) if len(normal_val) else None
+    thr_f1 = threshold_f1(s_val, y_val)
+
+    fields: dict = {}
+    for tag, thr in (("fpr", thr_fpr), ("f1", thr_f1)):
+        if thr is None:
+            continue
+        m_val = evaluate_scores(s_val, y_val, thr)
+        m_test = evaluate_scores(s_test, y_test, thr)
+        fields.update({f"tpr_at_{tag}": m_test["tpr"], f"fpr_val_at_{tag}": m_val["fpr"],
+                       f"fpr_test_at_{tag}": m_test["fpr"],
+                       f"precision_at_{tag}": m_test["precision"], f"f1_at_{tag}": m_test["f1"]})
+    m = evaluate_scores(s_test, y_test, None)
+    row = _row(spec, ctx, "ok", started, degenerate_scores=m["degenerate"],
+               preprocessing=prep,
+               class_weight_used=bool(model.supports_class_weight and supervised),
+               n_train_samples=fit.height, n_features=int(Xtr.shape[1]),
+               train_time_s=train_time, infer_time_per_window_ms=infer_ms,
+               pr_auc=m["pr_auc"], roc_auc=m["roc_auc"], thr_fpr=thr_fpr, thr_f1=thr_f1,
+               **fields)
+    scores = pl.DataFrame({
+        "window_id": val["window_id"].to_list() + test["window_id"].to_list(),
+        "score": np.concatenate([s_val, s_test]).astype(np.float64)},
+        schema={"window_id": pl.String, "score": pl.Float64})
+    return row, scores
+
+
+def atomic_write_parquet(df: pl.DataFrame, path: Path) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".parquet.tmp")
+    df.write_parquet(tmp)
+    os.replace(tmp, path)
+
+
+def run_batch(runs: list[RunSpec], ctx: RunContext, execute=execute_run) -> BatchSummary:
+    res = ctx.paths.results
+    res.mkdir(parents=True, exist_ok=True)
+    for tmp in res.rglob("*.tmp"):
+        tmp.unlink()
+    executed = skipped = failed = 0
+    for spec in runs:
+        rid = run_id(spec, ctx.code_version, ctx.fingerprint)
+        if (res / "runs" / f"{rid}.parquet").exists():
+            skipped += 1
+            continue
+        started = _now()
+        try:
+            row, scores = execute(spec, ctx)
+        except Exception as e:
+            tb = "".join(traceback.format_exc().splitlines(keepends=True)[-20:])
+            row, scores = _row(spec, ctx, "failed", started,
+                               error=f"{type(e).__name__}: {e}\n{tb}"), None
+        if row["status"] == "ok" and scores is not None:
+            atomic_write_parquet(scores, res / "scores" / f"{rid}.parquet")
+        atomic_write_parquet(pl.DataFrame([row], schema=RESULT_SCHEMA),
+                             res / "runs" / f"{rid}.parquet")
+        executed += 1
+        failed += row["status"] == "failed"
+    return BatchSummary(executed, skipped, failed)
+
+
+def compact_results(paths: Paths) -> pl.DataFrame:
+    files = sorted((paths.results / "runs").glob("*.parquet"))
+    df = (pl.concat([pl.read_parquet(f) for f in files]) if files
+          else pl.DataFrame(schema=RESULT_SCHEMA))
+    atomic_write_parquet(df, paths.results / "runs.parquet")
+    return df
