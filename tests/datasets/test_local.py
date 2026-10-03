@@ -114,3 +114,31 @@ def test_scap_to_text_failure(monkeypatch, tmp_path):
     monkeypatch.setattr(subprocess, "Popen", FakePopen)
     with pytest.raises(RuntimeError, match="boom"):
         list(scap_to_text(tmp_path / "c.scap", "img"))
+
+
+def _ev(ts, sc, tid=1):
+    return [f"{ts}\t1\t{tid}\t0\tb\t/b\t{sc}\t>\t", f"{ts + 1}\t1\t{tid}\t0\tb\t/b\t{sc}\t<\t0"]
+
+
+def test_out_of_order_timestamps_sorted(tmp_path):
+    write_session(tmp_path, "session_001")
+    td = next(iter_local(tmp_path, frozenset(), fake_to_text(_ev(500, "write") + _ev(100, "read"))))
+    assert td.events.select("event_idx", "syscall").rows() == [(0, "read"), (1, "write")]
+    assert td.trace["start_ts"] == 100
+
+
+def test_interleaved_capture_files(tmp_path):
+    write_session(tmp_path, "session_001")
+    (tmp_path / "session_001" / "capture-001.scap").write_bytes(b"")
+    data = {"capture-000.scap": _ev(100, "a") + _ev(300, "c"),
+            "capture-001.scap": _ev(200, "b") + _ev(400, "d")}
+    td = next(iter_local(tmp_path, frozenset(), lambda p: iter(data[p.name])))
+    assert td.events["syscall"].to_list() == ["a", "b", "c", "d"]
+    assert td.events["event_idx"].to_list() == [0, 1, 2, 3]
+
+
+def test_equal_timestamps_keep_original_order(tmp_path):
+    write_session(tmp_path, "session_001")
+    lines = [f"100\t1\t{t}\t0\tb\t/b\t{sc}\t>\t" for t, sc in [(1, "x"), (2, "y"), (3, "z")]]
+    td = next(iter_local(tmp_path, frozenset(), fake_to_text(lines)))
+    assert td.events["syscall"].to_list() == ["x", "y", "z"]

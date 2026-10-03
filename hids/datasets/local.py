@@ -122,6 +122,7 @@ def iter_local(
             yield TraceData(None, trace, stats)
             continue
 
+        df = df.sort("timestamp", maintain_order=True)
         trace["start_ts"] = int(df["timestamp"][0])
         df = df.with_row_index("event_idx").with_columns(
             pl.col("event_idx").cast(pl.Int64),
