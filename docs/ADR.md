@@ -17,6 +17,9 @@ Related: [PRD.md](PRD.md) · [HLD.md](HLD.md) · [SPEC.md](SPEC.md)
 | 0010 | Separate leaderboards per dataset × modality; no global winner | Accepted |
 | 0011 | Host/recording leakage controls L1–L4 | Accepted |
 | 0012 | Python 3.12 + uv toolchain | Accepted |
+| 0013 | Process-per-run isolation; single-threaded models, parallel across models | Accepted |
+| 0014 | Feature-transformer cache keyed by code version and data hashes | Accepted |
+| 0015 | Relaxed reproducibility criterion for GPU runs | Accepted |
 
 ---
 
@@ -99,7 +102,7 @@ Related: [PRD.md](PRD.md) · [HLD.md](HLD.md) · [SPEC.md](SPEC.md)
 - **Context:** Fitting vectorizers, vocabularies, n-gram selection, scalers, PCA or thresholds on more than the training data leaks test information.
 - **Decision:** Every run is a single pipeline fit on that run's own training rows (normal-only for unsupervised models; after any training cap is applied), then applied by `transform` to validation and test. Thresholds: τ_fpr = 99th percentile of scores on **normal validation windows**; τ_f1 = argmax F1 on labeled validation. Test labels are never used to choose anything. Actual FPR on validation and test is reported.
 - **Alternatives:** Global preprocessing before split (leaks); tuning thresholds on test (invalid).
-- **Consequences:** Feature matrices depend on the training rows, so caching must be keyed by (dataset, split, window size, feature set, paradigm, cap sample) — detailed in Section 4.
+- **Consequences:** Feature matrices depend on the training rows, so caching must be keyed by the training-row definition — see ADR-0014 and SPEC §12.3.
 
 ## ADR-0010 — Separate leaderboards per dataset × modality; no global winner
 
@@ -129,3 +132,27 @@ Related: [PRD.md](PRD.md) · [HLD.md](HLD.md) · [SPEC.md](SPEC.md)
 - **Decision:** A project-local virtual environment managed by `uv`, pinned to Python 3.12, with a lockfile. Core libraries: polars + pyarrow (events/windows), numpy/scipy, scikit-learn, PyOD 2.x, XGBoost, LightGBM, CatBoost, hmmlearn, PyTorch (CUDA). 3.13 may be adopted once all wheels are verified.
 - **Alternatives:** Anaconda base env (unpinned, shared with other work); conda env (heavier, slower resolves).
 - **Consequences:** Reproducible installs via `uv.lock`; library versions recorded per run.
+
+## ADR-0013 — Process-per-run isolation; single-threaded models, parallel across models
+
+- **Status:** Accepted
+- **Context:** The benchmark reports `train_time`, `inference_time_per_window` and `peak_ram` per model. If some estimators use all 24 cores and others one, timings are not comparable. Running several models in one process makes peak memory unattributable and lets one crash or leak affect others.
+- **Decision:** Every run executes in a fresh worker process (`max_tasks_per_child=1`). CPU models are forced single-threaded (BLAS thread variables = 1, `n_jobs=1`, boosting-library thread counts = 1). Throughput comes from running models in parallel: 16 CPU workers, at most 4 concurrent `slow` runs, one GPU worker. A memory watchdog kills the largest worker when available RAM < 2 GB and retries that run once alone.
+- **Alternatives:** Multi-threaded models run one at a time (timings depend on each library's threading quality; poorer core utilization); thread pool inside one process (no isolation, shared peak RAM).
+- **Consequences:** Comparable timings and per-run peak RAM; crashes are contained. Individual large models (e.g. RandomForest on F2) train slower than they would multi-threaded; overall wall-clock stays bounded by parallelism across the 82 models.
+
+## ADR-0014 — Feature-transformer cache keyed by code version and data hashes
+
+- **Status:** Accepted
+- **Context:** Feature fitting (vocabularies, n-gram selection, TF-IDF) is independent of the model, so 82 models can share it. A cache keyed only on logical parameters (e.g. window *size*) would silently serve stale matrices after a fix in windowing or feature code.
+- **Decision:** Cache fitted transformers and their outputs under a key of `code_version`, experiment, dataset/scenario, split-file hash, window-file hash, window size, feature set, paradigm and cap-sample hash. `code_version` includes a diff hash when the tree is dirty. Model-specific scaling, PCA and dense conversion are fit inside each run and never cached. Writes are atomic; concurrent requests for one key are serialized with a file lock.
+- **Alternatives:** No cache (≈82× redundant feature fitting); key without code version (stale results after code changes).
+- **Consequences:** Any commit invalidates the cache — intentionally, since feature fitting is cheap relative to training and code does not change mid-benchmark.
+
+## ADR-0015 — Relaxed reproducibility criterion for GPU runs
+
+- **Status:** Accepted
+- **Context:** Several CUDA kernels (e.g. some convolution backward passes, atomic-add reductions, cuDNN RNNs) are not bit-deterministic even with fixed seeds and `cudnn.deterministic = True`. Requiring identical metrics for GPU runs would make the acceptance criterion unachievable or force slower, partly unsupported deterministic modes.
+- **Decision:** CPU runs must reproduce identical metrics. GPU runs must reproduce within ±0.005 PR-AUC. Seeds and deterministic flags are still set.
+- **Alternatives:** Force fully deterministic algorithms (`torch.use_deterministic_algorithms(True)`) — errors on unsupported ops and slows training; run deep models on CPU — far too slow.
+- **Consequences:** Leaderboard differences between GPU models smaller than ~0.005 PR-AUC are not meaningful; bootstrap CIs are typically wider than this anyway.

@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| Version | 0.1 (draft) |
+| Version | 0.2 (draft) |
 | Date | 2026-10-03 |
 | Related | [PRD.md](PRD.md) · [ADR.md](ADR.md) · [SPEC.md](SPEC.md) |
-| Pending | Runner internals, error handling, testing (Section 4) |
+| Pending | — (runner details in SPEC §12) |
 
 ---
 
@@ -42,7 +42,7 @@ Everything runs on one workstation (24 cores, 31 GB RAM, RTX 4060). No data leav
 | C5 | **Windower** (`hids/features/windows.py`) | Windows per (trace, tid) inside each split, per window size; labels; per-session caps | events + splits → window tables |
 | C6 | **Feature pipelines** (`hids/features/`) | F1–F5 transformers; fit on run's training rows only | windows (+events) → matrices / sequences |
 | C7 | **Model registry** (`hids/models/registry.py`) | 82 `ModelSpec` entries: paradigm, modality, inputs, cost class, cap, factory | — |
-| C8 | **Runner** (`hids/bench/runner.py`) | Enumerate compatible runs, schedule CPU/GPU work, isolate runs, checkpoint | experiment config → run results + scores *(details: Section 4)* |
+| C8 | **Runner** (`hids/bench/runner.py`) | Enumerate compatible runs, schedule CPU/GPU work, isolate runs, checkpoint | experiment config → run results + scores (SPEC §12) |
 | C9 | **Evaluator** (`hids/bench/metrics.py`) | Thresholds from validation; metrics; per-recording metrics; TTD; false alarms/hour; bootstrap CIs | scores + labels → metric rows |
 | C10 | **Leakage checks** (`hids/bench/leakage.py`) | L1–L4 | events/windows/results → leak tables + flags |
 | C11 | **Reporter** (`hids/report/`) | Leaderboards, rank matrix, leak section, compute-cost section; CSV + static HTML | results → `reports/` |
@@ -114,19 +114,25 @@ configs/
 
 - **Collection:** interactive, by the author, with `sudo`. One container at a time. 30-minute sessions.
 - **Ingest / split / window:** batch, CPU, streaming chunk-wise through Parquet to bound memory.
-- **Benchmark:** tabular CPU runs execute in parallel worker processes (one run per process, for isolated peak-RAM measurement); GPU runs (15 deep models: 6 sequence nets, 7 deep OD, DeepLog-style LSTM, Transformer next-call) execute one at a time on the RTX 4060. Scheduling, checkpointing and failure handling are defined in Section 4.
+- **Benchmark** (runner details in SPEC §12; ADR-0013):
+  - Each run executes in a fresh worker process; CPU models are single-threaded so timings are comparable.
+  - CPU pool of 16 workers, at most 4 concurrent `slow` runs; runs ordered fast → medium → slow.
+  - GPU runs (15 deep models: 6 sequence nets, 7 deep OD, DeepLog-style LSTM, Transformer next-call) execute one at a time in a dedicated worker on the RTX 4060, with peak-memory reset and cache release between runs and one half-batch retry on CUDA OOM.
+  - A memory watchdog kills the largest worker below 2 GB available RAM and retries that run alone; per-cost-class timeouts (15 / 60 / 180 min).
+  - Fitted feature transformers are cached and shared across models (ADR-0014).
+  - Each finished run is checkpointed atomically as its own result file; interrupted batches resume from the plan.
 - **Reporting:** batch; regenerated from `results/` at any time without retraining.
 
 ## 8. Cross-cutting concerns
 
 | Concern | Approach |
 |---|---|
-| Reproducibility | Seeds in config; persisted splits; `uv.lock`; library versions + code version per run |
+| Reproducibility | Seeds in config; persisted splits; `uv.lock`; library versions, code version and data fingerprint per run; CPU identical, GPU within ±0.005 PR-AUC (ADR-0015) |
 | Leakage | Group split before windowing; train-only fitting; validation-only thresholds; L1–L4 |
 | Privacy & security | Local only; git-ignored; `0600`/`0700` permissions; minimal buffer capture; recorder runs privileged only during capture and is removed afterwards |
 | Observability | Ingest statistics; manifest validation results; per-run status, timings, memory |
-| Error handling | Section 4 |
-| Testing | Section 4 |
+| Error handling | Failures are recorded per run (`failed`, `timeout`, `oom`, `skipped_*`) and never stop the batch; ingest tolerates ≤ 1% unparsable traces per source; invalid sessions are excluded. Details: SPEC §12.5 |
+| Testing | pytest, TDD: unit, invariant (split/window/train-only fitting), registry contract, leakage self-tests (planted leak, shuffled labels), runner, end-to-end smoke. Details: SPEC §12.8 |
 
 ## 9. Technology stack
 

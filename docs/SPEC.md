@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| Version | 0.1 (draft) |
+| Version | 0.2 (draft) |
 | Date | 2026-10-03 |
 | Related | [PRD.md](PRD.md) · [ADR.md](ADR.md) · [HLD.md](HLD.md) |
-| Pending | §12 Runner, error handling and testing (design Section 4) |
+| Pending | — |
 
 All parameters marked *(config)* live in `configs/benchmark.yaml`; the values below are defaults.
 
@@ -41,7 +41,7 @@ miniHids/
     report/     leaderboard.py  html.py
     cli.py
   tests/
-  data/ results/ reports/          git-ignored outputs
+  data/ results/ reports/          git-ignored outputs (data/cache/ holds the feature cache)
   docs/
 ```
 
@@ -292,12 +292,12 @@ Classic HIDS scores:
 
 ### 10.4 Results schema (`results/runs.parquet`, one row per run)
 
-Identity: `run_id` (hash of identity fields + code version), `experiment`, `dataset`, `scenario`, `modality`, `paradigm`, `family`, `model`, `feature_set`, `window_size`, `seed`.
-Status: `status ∈ {ok, failed, skipped_incompatible, skipped_memory, timeout}`, `error`.
-Protocol: `preprocessing`, `class_weight_used`, `train_cap_applied`, `n_train_samples`, `n_features`.
+Identity: `run_id` (hash of identity fields + `code_version` + data fingerprint, §12.1), `experiment`, `dataset`, `scenario`, `modality`, `paradigm`, `family`, `model`, `feature_set`, `window_size`, `seed`.
+Status: `status ∈ {ok, failed, skipped_incompatible, skipped_memory, skipped_insufficient_data, timeout, oom}`, `error` (e.g. `non_finite_scores` under `failed`), `degenerate_scores` (bool), `attempt` (int).
+Protocol: `preprocessing`, `class_weight_used`, `train_cap_applied`, `n_train_samples`, `n_features`, `n_threads`, `batch_size_used` (GPU models; null otherwise).
 Metrics: all of §10.2 with `_ci_low/_ci_high` where §10.3 applies; `thr_fpr`, `thr_f1`.
 Leakage (E3 only): `host_leak_score`, `leak_flag`.
-Provenance: `code_version`, `lib_versions` (JSON), `started_at`, `finished_at`.
+Provenance: `code_version`, `is_dirty` (bool), `data_fingerprint`, `lib_versions` (JSON), `started_at`, `finished_at`.
 Scores: `results/scores/<run_id>.parquet` with `window_id, score`.
 
 ## 11. Reporting
@@ -309,7 +309,76 @@ Scores: `results/scores/<run_id>.parquet` with `window_id, score`.
 
 ## 12. Runner, error handling and testing
 
-**Pending — design Section 4.** Will specify: run enumeration and compatibility filtering, CPU/GPU scheduling, per-run process isolation, feature-matrix caching keys (ADR-0009), checkpoint/resume, timeouts, failure capture, CLI commands, and the test strategy for the benchmark code.
+### 12.1 Run plan
+- `hids bench plan --experiment E…` enumerates runs into `results/plan/<experiment>.parquet` and prints run count and estimated cost.
+- **Compatibility rules** (a combination is enumerated only if all hold): feature set ∈ model `inputs` (§8.1); F5 only if `timestamp_available` for every source in the experiment (§3.2, §7.2); models requiring `ppid`/`exe` only where available (§3.2). `dense_only` models on F2/F3 are enumerated and become `skipped_memory` at runtime if the dense size exceeds the limit (§7.2). Supervised runs on scenarios with < 3 attack recordings become `skipped_insufficient_data`.
+- **`code_version`** = git commit hash; if the working tree is dirty, commit hash + `+` + sha256 of `git diff HEAD` (first 12 hex) and `is_dirty = true`. A full benchmark refuses to start when dirty unless `--allow-dirty`.
+- **`data_fingerprint`** = sha256 over the experiment's split file and the window files used by the run.
+- **`run_id`** = sha256(identity fields, `code_version`, `data_fingerprint`). Any code or data change yields new run ids; old results are never silently reused.
+- **Order:** cost class fast → medium → slow; within a class, by experiment then window size.
+
+### 12.2 Execution (ADR-0013)
+- Each run executes in a fresh worker process (`ProcessPoolExecutor(max_tasks_per_child=1)`).
+- CPU runs are single-threaded: `OMP_NUM_THREADS = MKL_NUM_THREADS = OPENBLAS_NUM_THREADS = 1`, estimator `n_jobs = 1` (also `thread_count` / `nthread` for boosting libraries). Recorded as `n_threads = 1`.
+- CPU pool: 16 workers *(config)*; at most 4 *(config)* concurrently running `slow` runs.
+- **Memory watchdog** (main process, `psutil`, 2 s interval): if system available memory < 2 GB *(config)*, kill the worker with the largest RSS; mark `oom`. `oom` runs are retried once at the end of the batch with no other run active; `attempt` is incremented.
+- **GPU queue:** a single worker process runs GPU models sequentially. Before each run: `torch.cuda.reset_peak_memory_stats()`; after each run: free model/tensors and `torch.cuda.empty_cache()`. On CUDA OOM: retry once with half the batch size; record `batch_size_used`; a second OOM ⇒ `oom`.
+- Seeds: Python `random`, NumPy, PyTorch (`manual_seed`, `cuda.manual_seed_all`), `torch.backends.cudnn.deterministic = True`, `benchmark = False`.
+- **Timeouts** per cost class *(config)*: fast 15 min, medium 60 min, slow 180 min. Exceeded ⇒ worker killed, `timeout`.
+
+### 12.3 Feature cache (ADR-0014)
+- Fitted feature transformers (F1–F5 vectorizers/vocabularies/TF-IDF) and their train/val/test outputs are cached in `data/cache/features/<key>/`.
+- **Key** = sha256(`code_version`, experiment, dataset/scenario, split-file hash, window-file hash, window size, feature set, paradigm, cap-sample hash or `none`).
+- Model-specific steps (scaler, PCA, dense conversion) are **not** cached; they are fit inside each run.
+- Cache writes use temp + rename; concurrent workers needing the same key wait on a file lock instead of fitting twice.
+
+### 12.4 Checkpoint and resume
+- Each finished run writes `results/runs/<run_id>.parquet` (one row) and `results/scores/<run_id>.parquet` via write-to-`*.tmp` then atomic rename.
+- `results/runs.parquet` is a compaction rebuilt from `results/runs/` by `hids bench status` and `hids report`.
+- Startup of `hids bench run`: delete orphaned `*.tmp` files in `results/` and `data/cache/`; then schedule plan run ids that have no result file.
+- Terminal statuses (not rerun by default): `ok`, `skipped_*`, `failed`, `timeout`, `oom` (after its retry). `--retry-failed` reruns `failed`, `timeout`, `oom`.
+- Ctrl-C (SIGINT/SIGTERM): stop scheduling, terminate workers, write nothing for interrupted runs, exit non-zero; the next `run` resumes.
+
+### 12.5 Error handling
+
+| Situation | Behavior |
+|---|---|
+| Model raises an exception | `failed`; `error` = type + message + last 20 traceback lines; batch continues |
+| Non-finite scores | `failed`, `error = non_finite_scores` |
+| All test scores equal | `ok`, `degenerate_scores = true` |
+| < 3 attack recordings in scenario | supervised runs `skipped_insufficient_data`; unsupervised runs proceed |
+| No attack windows in validation | `thr_f1` and its metrics null; `thr_fpr` metrics computed |
+| Dense conversion over limit | `skipped_memory` |
+| Trace parse error at ingest | recorded in `ingest_stats` with error; ingest fails only if > 1% *(config)* of a source's traces fail |
+| Session fails validation | not ingested; listed in ingest report |
+| Logs | worker stdout/stderr → `results/logs/<run_id>.log`; batch progress → `results/logs/bench.jsonl` |
+
+### 12.6 CLI
+
+```
+hids collect probe | record SESSION [--activities ...] | validate SESSION
+hids ingest  local | lidds | adfa
+hids split   --experiment E1|E2|E3|E4
+hids window  --experiment ...
+hids bench   plan | run | status  --experiment ... [--workers N] [--retry-failed] [--only-fast] [--allow-dirty]
+hids leak    l1 | l2 | l3 | l4
+hids report
+```
+
+### 12.7 Reproducibility tolerance (ADR-0015)
+CPU runs must reproduce identical metrics. GPU runs must reproduce within ±0.005 PR-AUC; the CUDA kernels used by several models are not bit-deterministic even with fixed seeds.
+
+### 12.8 Testing (pytest; TDD during implementation)
+
+| Layer | Tests |
+|---|---|
+| Unit | sysdig text / LID-DS `.sc`+`.json` / ADFA parsers on fixture files; entry/exit merge edge cases (unmatched entry, unmatched exit, interleaved tids); i386 mapping incl. `unknown_<n>`; exploit-time labeling; windowing (stride, tail, partial, label = max); F1–F5 (UNK, top-k from train); thresholds; metrics vs scikit-learn reference; grouped bootstrap; alarm merging and false alarms/hour; TTD |
+| Invariants | no `trace_id` in two splits; splits identical for same seed; no window spans events from another split; **train-only fitting**: fitted vocab/scaler/PCA identical when val/test inputs change |
+| Registry contract | registry size 82 (70 tabular, 12 sequence); every model fits and scores on a small synthetic set for each allowed input; finite scores of correct shape; GPU cases skipped without CUDA |
+| Leakage self-tests | planted host feature that perfectly marks attacks ⇒ L1 detects separability and L2 flags the model; shuffled labels ⇒ PR-AUC within tolerance of prevalence |
+| Runner | `run_id`/cache key change when code version or data fingerprint changes; orphaned `*.tmp` cleanup; resume skips finished runs; injected exception ⇒ `failed`, batch continues; injected timeout ⇒ `timeout` |
+| End-to-end smoke | 3 tiny synthetic sources, ingest → report, 5 representative models, < 2 min; second run reproduces identical rows |
+| Collection | `shellcheck` on scripts; `validate_session` marks a synthetic capture with an excluded process `invalid` |
 
 ## 13. Acceptance criteria (Phase 1)
 
@@ -320,4 +389,5 @@ Scores: `results/scores/<run_id>.parquet` with `window_id, score`.
 5. Unit tests demonstrate train-only fitting (vectorizer/vocab/scaler/PCA unchanged when val/test data change).
 6. E1–E3 runs complete with status recorded for 100% of enumerated runs; E4 for the selected top 10.
 7. Report contains all sections of §11; every E3 row has `leak_flag`.
-8. Re-running any completed run reproduces identical metrics.
+8. Re-running a completed run reproduces its metrics: CPU runs identically; GPU runs within ±0.005 PR-AUC (ADR-0015).
+9. The test suite in §12.8 passes, including the planted-leak and shuffled-label tests.

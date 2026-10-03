@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| Version | 0.1 (draft) |
+| Version | 0.2 (draft) |
 | Date | 2026-10-03 |
-| Status | Draft — Section 4 (runner, error handling, testing) pending |
+| Status | Draft — design complete, pending implementation plan |
 | Related | [ADR.md](ADR.md) · [HLD.md](HLD.md) · [SPEC.md](SPEC.md) |
 
 ---
@@ -90,7 +90,7 @@ at what false-alarm cost, how fast, and how cheaply — and whether their scores
 | NFR-2 Leakage control | No statistic, vocabulary, scaler, PCA or threshold uses test data; no window crosses splits. |
 | NFR-3 Privacy | Captures stay local, are git-ignored, permission `0600`, minimal buffer capture. |
 | NFR-4 Resource fit | Runs on one workstation: 24 CPU cores, 31 GB RAM, 1× RTX 4060 (8 GB). Slow models capped at 20,000 training windows. |
-| NFR-5 Resumability | A crash or interruption does not lose completed runs (details in Section 4). |
+| NFR-5 Resumability | A crash or interruption does not lose completed runs (SPEC §12.4). |
 | NFR-6 Honest reporting | Protocol is described as a *standardized out-of-the-box benchmark*, not a tuned or "fair" comparison; leak-flagged models are marked, not hidden. |
 | NFR-7 Extensibility | New datasets, feature sets and models are added by registration, not by changing the runner (needed for Phase 2). |
 
@@ -124,4 +124,4 @@ at what false-alarm cost, how fast, and how cheaply — and whether their scores
 
 ## 12. Open items
 
-- **Section 4 — runner, error handling and testing strategy**: to be designed after review of these documents.
+- None at design level. Implementation-time verifications: probe test on kernel 7.2 (FR-1), LID-DS `.sc` field order and availability (SPEC §3.2).
