@@ -33,6 +33,26 @@
 4. **sysdig `<NA>` field values** (kernel threads with no exe/ppid, entry events with no `rawres`) — become nulls, not strings or crashes. → Task 7 `test_na_fields_become_null`.
 5. **Single-class evaluation set** (a scenario whose test split ends up with no attack windows) — metrics that need both classes are `None`; the run is still `ok`. → Task 12 `test_single_class_metrics_are_none`, Task 13 `test_execute_run_single_class_test_is_ok`.
 
+## Human-Gated Actions (start immediately, in parallel with Stage 0/1)
+
+These depend on the user, not on code, and must not wait until the task that consumes them:
+
+1. **Download datasets + accept licenses** (consumed in Task 16): ADFA-LD (UNSW / Harvard Dataverse) → `data/raw/adfa/` with the three `*_Data_Master` folders directly inside; LID-DS 2021 (link in the LID-DS GitHub README) → `data/raw/lidds/<scenario>/…`. Note both licenses in PRD §10. Ask the user at the start of Task 1.
+2. **Run the sysdig probe with `sudo`** (Task 2 Step 3) as soon as `collect/probe_test.sh` is committed.
+
+## Leakage Review Checklist (reviewers of Tasks 4, 6, 9, 10, 11, 13 must check every applicable line)
+
+Leakage bugs are silent: the code runs and produces plausible numbers. For these tasks the reviewer verifies, by reading code **and** tests:
+
+- **Task 4 merge:** pairing is per `tid` and per syscall name; an exit never pairs with an entry of another thread or another syscall; output order is the original order; no event is duplicated or silently lost (`kept + consumed_exits == input`).
+- **Task 6 labels:** label 1 iff `timestamp >= exploit_start_ns` (inclusive), computed after the merge on entry timestamps; seconds→ns normalisation only when `< 1e12`; `exploit_start_idx` is the first such merged `event_idx`.
+- **Task 9 splitter:** no `trace_id` in more than one split (SPEC §13.4); ADFA attack traces of one run share a split; local split is by time, not shuffled; RNG seeded from config and applied to `trace_id`-sorted input; E1 excludes `control`.
+- **Task 10 windows:** windows are built per `(trace_id, tid)` after split assignment; no window spans two traces or two threads; no window references events outside its trace's split (SPEC §13.4); stride `W/2`, tail and partial rules exactly as Task 10 tests; caps applied after windowing and inside `(session_id, split)`.
+- **Task 11 features:** `fit` receives training rows only; vocabularies/UNK/PAD are learned from training rows; mutating val/test inputs leaves fitted state and the train matrix unchanged (SPEC §13.5); no statistic is computed over the concatenation of splits.
+- **Task 13 runner:** unsupervised fit sees only `split=train, role=normal`; supervised fit sees only `split=train`; thresholds use validation only (`thr_fpr` from **normal** validation windows); test labels feed metrics only; `run_id` is a pure function of identity fields + `code_version` + `data_fingerprint`; results written temp-file + `os.replace`; zero numeric syscall identifiers reach the store (except `unknown_<n>`).
+
+Tasks 1, 2, 3, 5, 7, 8, 12, 14 get the standard spec-compliance and code-quality review.
+
 ---
 
 ## File Structure
@@ -868,11 +888,11 @@ def test_smoke_reproducible(tmp_path, monkeypatch):
 - Modify: `docs/SPEC.md` §3.2 (footnote resolved), `docs/PRD.md` §10 (assumption confirmed)
 - Create: `docs/runs/2026-MM-DD-m1b.md` (short log of counts and first leaderboard)
 
-- [ ] **Step 1: Download (user action)** — ADFA-LD from UNSW / Harvard Dataverse into `data/raw/adfa/` (the three `*_Data_Master` folders directly inside); LID-DS 2021 via the link in the LID-DS GitHub README into `data/raw/lidds/<scenario>/…`. Confirm both licenses allow research use; note them in PRD §10.
+- [ ] **Step 1: Confirm downloads are in place** (started under Human-Gated Actions) — ADFA-LD from UNSW / Harvard Dataverse into `data/raw/adfa/` (the three `*_Data_Master` folders directly inside); LID-DS 2021 via the link in the LID-DS GitHub README into `data/raw/lidds/<scenario>/…`. Confirm both licenses allow research use; note them in PRD §10.
 - [ ] **Step 2: Verify** — `uv run hids data verify` → exit 0. Expected ADFA ≈ 833 training, ≈ 4,372 validation, ≈ 746 attack traces in 60 runs / 6 families; LID-DS per-scenario counts printed.
 - [ ] **Step 3: Validate the LID-DS parser on real data** (Task 6 Step 5).
 - [ ] **Step 4: Ingest** — `uv run hids ingest adfa && uv run hids ingest lidds` → exit 0. Check: `unknown_*` syscalls < 0.1% of ADFA events; zero numeric syscall names; `traces_failed / total ≤ 1%`.
-- [ ] **Step 5: First real run** — `uv run hids split --experiment E2 && uv run hids window --experiment E2 --window-sizes 100,500 && uv run hids bench run --experiment E2 --window-sizes 100,500 && uv run hids report`. Expected: 10 runs, all `ok`; leaderboards in `reports/leaderboards/E2__adfa__*`. Record counts, PR-AUCs and wall-clock in `docs/runs/…-m1b.md`.
+- [ ] **Step 5: First real run — 5-model subset only** (full 82-model E1/E2 grids are Plan 2 / M2) — `uv run hids split --experiment E2 && uv run hids window --experiment E2 --window-sizes 100,500 && uv run hids bench run --experiment E2 --window-sizes 100,500 && uv run hids report`. Expected: 10 runs, all `ok`; leaderboards in `reports/leaderboards/E2__adfa__*`. Record counts, PR-AUCs and wall-clock in `docs/runs/…-m1b.md`.
 - [ ] **Step 6: Commit** — `git commit -m "docs: record M1b real-data ingest and first E2 run"`
 
 ---
@@ -881,5 +901,5 @@ def test_smoke_reproducible(tmp_path, monkeypatch):
 
 | Plan | Scope (SPEC refs) | Milestone |
 |---|---|---|
-| **Plan 2 — Full benchmark** | F2/F3/F5 (§7.2) incl. sparse handling and `skipped_memory`; all 82 models (§8.2–8.3) incl. deep nets, PyOD deep, Markov/HMM/t-STIDE/DeepLog/Transformer; registry contract at 82 = 70 + 12; training caps; runner hardening (§12.2–12.4: process-per-run, single-thread env, watchdog, GPU queue, timeouts, feature cache + lock, `bench status`); full metrics (§10.2 per-recording, TTD, §10.3 bootstrap + ties); E1, E2 full grids | **M2** |
+| **Plan 2 — Full benchmark** | F2/F3/F5 (§7.2) incl. sparse handling and `skipped_memory`; all 82 models (§8.2–8.3) incl. deep nets, PyOD deep, Markov/HMM/t-STIDE/DeepLog/Transformer; registry contract at 82 = 70 + 12; training caps; runner hardening (§12.2–12.4: process-per-run, single-thread env, watchdog, GPU queue, timeouts, `bench status`); **feature cache + file lock keyed by `code_version` + split-file hash + window-file hash + window size + feature set + paradigm + cap-sample hash (ADR-0014, §12.3) — its own task with a test that a code-version or window-file change forces a refit**; full metrics (§10.2 per-recording, TTD, §10.3 bootstrap + ties); E1, E2 full grids | **M2** |
 | **Plan 3 — Local machine, leakage, report** | `record.sh`, `validate_session.py`, manifest (§4.2–4.4); `scap_to_text` integration; ≥ 5 sessions; E3, E3-ctrl, E4 + alias map (§9.1); L1–L4 (§9.2) with planted-leak and shuffled-label self-tests; false alarms/hour; HTML report and rank matrix (§11) | **M3, M4** |
