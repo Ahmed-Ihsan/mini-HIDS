@@ -206,9 +206,24 @@ def run_batch(runs: list[RunSpec], ctx: RunContext, execute=execute_run) -> Batc
     return BatchSummary(executed, skipped, failed)
 
 
+CONFIG_KEY = ["experiment", "dataset", "model", "feature_set", "window_size", "seed"]
+
+
 def compact_results(paths: Paths) -> pl.DataFrame:
+    """Latest row per configuration (by finished_at, ties -> last file in sorted order) goes
+    to runs.parquet; superseded rows go to runs_history.parquet."""
     files = sorted((paths.results / "runs").glob("*.parquet"))
-    df = (pl.concat([pl.read_parquet(f) for f in files]) if files
-          else pl.DataFrame(schema=RESULT_SCHEMA))
-    atomic_write_parquet(df, paths.results / "runs.parquet")
-    return df
+    if not files:
+        df = pl.DataFrame(schema=RESULT_SCHEMA)
+        atomic_write_parquet(df, paths.results / "runs.parquet")
+        atomic_write_parquet(df, paths.results / "runs_history.parquet")
+        return df
+    allr = (pl.concat([pl.read_parquet(f).with_columns(_i=pl.lit(i, dtype=pl.Int64))
+                       for i, f in enumerate(files)])
+            .sort("finished_at", "_i").with_row_index("_r")
+            .with_columns(_last=pl.col("_r") == pl.col("_r").max().over(CONFIG_KEY)))
+    latest = allr.filter(pl.col("_last")).sort("_i").drop("_i", "_r", "_last")
+    history = allr.filter(~pl.col("_last")).sort("_i").drop("_i", "_r", "_last")
+    atomic_write_parquet(latest, paths.results / "runs.parquet")
+    atomic_write_parquet(history, paths.results / "runs_history.parquet")
+    return latest

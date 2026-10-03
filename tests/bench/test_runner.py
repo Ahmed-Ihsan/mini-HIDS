@@ -148,3 +148,24 @@ def test_atomic_write_leaves_no_tmp(tmp_path):
     atomic_write_parquet(pl.DataFrame({"a": [1]}), p)
     assert pl.read_parquet(p)["a"].to_list() == [1]
     assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_compact_keeps_latest_row_per_config_and_archives_history(tiny_ctx):
+    from hids.report.leaderboard import write_leaderboards
+    runs = [r for r in _five(tiny_ctx) if r.model != "pyod_ecod"]  # ECOD warns; not needed
+    n = len(runs)
+    run_batch(runs, tiny_ctx)
+    tiny_ctx.code_version = "test-v2"  # new commit => new run_ids, same configurations
+    run_batch(runs, tiny_ctx)
+    res = tiny_ctx.paths.results
+    assert len(list((res / "runs").glob("*.parquet"))) == 2 * n
+    df = compact_results(tiny_ctx.paths)
+    assert df.height == n and set(df["code_version"]) == {"test-v2"}
+    hist = pl.read_parquet(res / "runs_history.parquet")
+    assert hist.height == n and set(hist["code_version"]) == {"test"}
+    assert pl.read_parquet(res / "runs.parquet").height == n
+    out = tiny_ctx.paths.reports / "lb"
+    write_leaderboards(df, out)
+    for f in out.glob("E2__*.csv"):
+        m = pl.read_csv(f)["model"]
+        assert m.is_unique().all()
