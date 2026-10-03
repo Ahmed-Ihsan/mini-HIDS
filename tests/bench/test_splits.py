@@ -1,0 +1,202 @@
+import polars as pl
+import pytest
+
+from hids.bench.splits import (
+    InsufficientSessions, allocate, assign_splits, load_splits, save_splits,
+    split_adfa, split_lidds, split_local,
+)
+from hids.config import load_config
+from hids.datasets.common import TRACE_SCHEMA
+from hids.paths import Paths
+
+
+def mk(**kw):
+    base = dict(source="lidds", scenario="S1", session_id=None, source_file="f",
+                native_split=None, kind="normal", group=None, run=None,
+                start_ts=0, duration_s=1.0, n_events=10,
+                exploit_start_ts=None, exploit_start_idx=None)
+    base.update(kw)
+    return base
+
+
+def frame(rows):
+    return pl.DataFrame(rows, schema=TRACE_SCHEMA)
+
+
+def lidds_rows(prefix, scenario, n, kind, native):
+    return [mk(trace_id=f"{prefix}{i:03d}", scenario=scenario, kind=kind,
+               native_split=native, session_id=f"{prefix}{i}") for i in range(n)]
+
+
+def lidds_table():
+    rows = (lidds_rows("S1a", "S1", 10, "attack", "test")
+            + lidds_rows("S2a", "S2", 3, "attack", "test")
+            + lidds_rows("S1t", "S1", 4, "normal", "training")
+            + lidds_rows("S1v", "S1", 4, "normal", "validation")
+            + lidds_rows("S1e", "S1", 4, "normal", "test"))
+    return frame(rows)
+
+
+def adfa_table():
+    rows = [mk(trace_id=f"tr{i:02d}", source="adfa", scenario="adfa",
+               native_split="training") for i in range(5)]
+    rows += [mk(trace_id=f"va{i:02d}", source="adfa", scenario="adfa",
+                native_split="validation") for i in range(10)]
+    for r in range(10):
+        for j in range(2):
+            rows.append(mk(trace_id=f"at{r:02d}_{j}", source="adfa", scenario="adfa",
+                           native_split=None, kind="attack", group="Adduser", run=r))
+    return frame(rows)
+
+
+def local_table(n):
+    return frame([mk(trace_id=f"l{i}", source="local", scenario="local",
+                     start_ts=100 + i * 10)
+                  for i in range(n)][::-1])
+
+
+def cfg(**kw):
+    return load_config(**kw)
+
+
+@pytest.mark.parametrize("n,r,exp", [(10, (.4, .2, .4), (4, 2, 4)), (3, (.4, .2, .4), (1, 1, 1)),
+                                     (7, (.4, .2, .4), (3, 1, 3)), (5, (.6, .2, .2), (3, 1, 1)),
+                                     (10, (.6, .2, .2), (6, 2, 2))])
+def test_allocate(n, r, exp):
+    assert allocate(n, r) == exp
+
+
+def test_allocate_too_small():
+    with pytest.raises(ValueError):
+        allocate(2, (.4, .2, .4))
+
+
+def all_outputs():
+    c = cfg()
+    return [split_lidds(lidds_table(), c), split_adfa(adfa_table(), c),
+            split_local(local_table(8), c)]
+
+
+def test_no_trace_in_two_splits():
+    for out in all_outputs():
+        assert out.columns == ["trace_id", "split", "role"]
+        assert out["trace_id"].is_unique().all()
+        assert set(out["split"]) <= {"train", "val", "test"}
+        assert set(out["role"]) <= {"normal", "attack", "control"}
+
+
+def test_deterministic_and_seed_sensitive():
+    t = lidds_table()
+    assert split_lidds(t, cfg()).equals(split_lidds(t, cfg()))
+    # input row order must not matter
+    assert split_lidds(t, cfg()).equals(split_lidds(t.reverse(), cfg()))
+    assert not split_lidds(t, cfg()).equals(split_lidds(t, cfg(seed=43)))
+    a = adfa_table()
+    assert not split_adfa(a, cfg()).equals(split_adfa(a, cfg(seed=43)))
+
+
+def test_local_time_ordered():
+    out = split_local(local_table(5), cfg())
+    m = dict(zip(out["trace_id"], out["split"]))
+    assert [m[f"l{i}"] for i in range(5)] == ["train", "train", "train", "val", "test"]
+    assert set(out["role"]) == {"normal"}
+
+
+def test_local_needs_five_sessions():
+    with pytest.raises(InsufficientSessions):
+        split_local(local_table(4), cfg())
+
+
+def test_adfa_runs_grouped_and_allocated():
+    out = split_adfa(adfa_table(), cfg())
+    att = out.filter(pl.col("trace_id").str.starts_with("at")).with_columns(
+        run=pl.col("trace_id").str.slice(2, 2))
+    assert (att["role"] == "attack").all()
+    per_run = att.group_by("run").agg(pl.col("split").n_unique().alias("k"))
+    assert (per_run["k"] == 1).all()
+    runs = att.group_by("run").agg(pl.col("split").first())
+    assert runs["split"].value_counts().sort("split")["count"].to_list() == [4, 4, 2]  # test,train,val
+    assert att.group_by("split").len().filter(pl.col("split") == "train")["len"][0] == 8
+    tr = out.filter(pl.col("trace_id").str.starts_with("tr"))
+    assert set(tr["split"]) == {"train"}
+    va = out.filter(pl.col("trace_id").str.starts_with("va"))
+    assert va["split"].value_counts().sort("split")["count"].to_list() == [5, 5]
+    assert set(va["split"]) == {"val", "test"}
+
+
+def test_adfa_family_too_few_runs():
+    rows = [mk(trace_id=f"x{r}", source="adfa", scenario="adfa", kind="attack",
+               group="Java_Meterpreter", run=r) for r in range(2)]
+    with pytest.raises(ValueError, match="Java_Meterpreter"):
+        split_adfa(frame(rows), cfg())
+
+
+def test_lidds_attacks_allocated_per_scenario():
+    out = split_lidds(lidds_table(), cfg())
+    s1 = out.filter(pl.col("trace_id").str.starts_with("S1a"))
+    s2 = out.filter(pl.col("trace_id").str.starts_with("S2a"))
+    cnt = lambda d: {k: v for k, v in d["split"].value_counts().iter_rows()}
+    assert cnt(s1) == {"train": 4, "val": 2, "test": 4}
+    assert cnt(s2) == {"train": 1, "val": 1, "test": 1}
+    assert set(s1["role"]) == {"attack"}
+
+
+def test_lidds_few_attacks_all_test():
+    rows = lidds_rows("S9a", "S9", 2, "attack", "test")
+    out = split_lidds(frame(rows), cfg())
+    assert set(out["split"]) == {"test"}
+    assert set(out["role"]) == {"attack"}
+
+
+def test_lidds_control_pool_half_per_split():
+    out = split_lidds(lidds_table(), cfg())
+    tr = out.filter(pl.col("trace_id").str.starts_with("S1t"))
+    assert set(tr["split"]) == {"train"}
+    assert sorted(tr["role"].to_list()) == ["control", "control", "normal", "normal"]
+    va = out.filter(pl.col("trace_id").str.starts_with("S1v"))
+    assert set(va["split"]) == {"val"}
+    te = out.filter(pl.col("trace_id").str.starts_with("S1e"))
+    assert set(te["split"]) == {"test"}
+
+
+def test_lidds_normal_without_native_split_raises():
+    rows = [mk(trace_id="n0", kind="normal", native_split=None)]
+    with pytest.raises(ValueError):
+        split_lidds(frame(rows), cfg())
+
+
+def full_table():
+    return pl.concat([lidds_table(), adfa_table(), local_table(6)])
+
+
+def test_e1_excludes_control_e3_includes():
+    t, c = full_table(), cfg()
+    e1 = assign_splits(t, "E1", c)
+    assert e1.columns == ["trace_id", "split", "role", "dataset"]
+    assert "control" not in e1["role"].to_list()
+    assert set(e1["dataset"]) == {"lidds/S1", "lidds/S2"}
+    e3 = assign_splits(t, "E3", c)
+    assert "control" in e3["role"].to_list()
+    assert set(e3["dataset"]) == {"e3"}
+    assert any(x.startswith("l") and not x.startswith("lidds") for x in e3["trace_id"])
+    assert e3["trace_id"].is_unique().all()
+
+
+def test_e2_adfa_and_sorted():
+    e2 = assign_splits(full_table(), "E2", cfg())
+    assert set(e2["dataset"]) == {"adfa"}
+    assert e2["trace_id"].to_list() == sorted(e2["trace_id"].to_list())
+    assert all(c == pl.String for c in e2.schema.values())
+
+
+def test_unknown_experiment():
+    with pytest.raises(ValueError):
+        assign_splits(full_table(), "E9", cfg())
+
+
+def test_save_load_roundtrip(tmp_path):
+    p = Paths(tmp_path)
+    df = assign_splits(full_table(), "E2", cfg())
+    path = save_splits(p, "E2", df)
+    assert path == p.splits / "E2.parquet" and path.exists()
+    assert load_splits(p, "E2").equals(df)
