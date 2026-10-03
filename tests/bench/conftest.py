@@ -44,7 +44,7 @@ def _build(tmp_path, n_normal, n_attack, split_of):
     windows = make_windows(store, splits, 100, cfg)
     return RunContext(paths=Paths(tmp_path), cfg=cfg, store=store, windows={100: windows},
                       registry=REGISTRY, code_version="test", is_dirty=False,
-                      fingerprint="fp", splits=splits)
+                      fingerprint={100: "fp"}, splits=splits)
 
 
 def _std(kind, i):

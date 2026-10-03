@@ -13,6 +13,8 @@ import numpy as np
 import polars as pl
 
 from hids.config import Config
+from hids.lineage import (sha256_file, splits_file, splits_lineage_file,
+                          write_lineage)
 from hids.paths import Paths
 
 _SPLITS = ("train", "val", "test")
@@ -148,10 +150,12 @@ def assign_splits(traces: pl.DataFrame, experiment: Literal["E1", "E2", "E3"],
 
 def save_splits(paths: Paths, experiment: str, df: pl.DataFrame) -> Path:
     paths.splits.mkdir(parents=True, exist_ok=True)
-    p = paths.splits / f"{experiment}.parquet"
+    p = splits_file(paths, experiment)
     df.write_parquet(p)
+    write_lineage(splits_lineage_file(paths, experiment),
+                  {"traces_hash": sha256_file(paths.traces_file)})
     return p
 
 
 def load_splits(paths: Paths, experiment: str) -> pl.DataFrame:
-    return pl.read_parquet(paths.splits / f"{experiment}.parquet")
+    return pl.read_parquet(splits_file(paths, experiment))

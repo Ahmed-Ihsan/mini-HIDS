@@ -56,7 +56,7 @@ class RunContext:
     registry: dict
     code_version: str
     is_dirty: bool
-    fingerprint: str
+    fingerprint: dict[int, str]  # keyed by window size
     splits: pl.DataFrame
 
 
@@ -83,13 +83,13 @@ def _row(spec: RunSpec, ctx: RunContext, status: str, started_at: str, *, error=
     row = dict.fromkeys(RESULT_KEYS)
     model = ctx.registry.get(spec.model)
     row.update(
-        run_id=run_id(spec, ctx.code_version, ctx.fingerprint),
+        run_id=run_id(spec, ctx.code_version, ctx.fingerprint[spec.window_size]),
         experiment=spec.experiment, dataset=spec.dataset, scenario=_scenario(spec.dataset),
         modality=spec.modality, paradigm=spec.paradigm,
         family=model.family if model else None, model=spec.model,
         feature_set=spec.feature_set, window_size=spec.window_size, seed=spec.seed,
         status=status, error=error, attempt=1, code_version=ctx.code_version,
-        is_dirty=ctx.is_dirty, data_fingerprint=ctx.fingerprint,
+        is_dirty=ctx.is_dirty, data_fingerprint=ctx.fingerprint[spec.window_size],
         lib_versions=json.dumps(lib_versions(), sort_keys=True),
         started_at=started_at, finished_at=_now())
     unknown = set(fields) - set(RESULT_KEYS)
@@ -186,7 +186,7 @@ def run_batch(runs: list[RunSpec], ctx: RunContext, execute=execute_run) -> Batc
         tmp.unlink()
     executed = skipped = failed = 0
     for spec in runs:
-        rid = run_id(spec, ctx.code_version, ctx.fingerprint)
+        rid = run_id(spec, ctx.code_version, ctx.fingerprint[spec.window_size])
         if (res / "runs" / f"{rid}.parquet").exists():
             skipped += 1
             continue

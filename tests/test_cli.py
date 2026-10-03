@@ -25,3 +25,61 @@ def test_split_e2_on_ingested_adfa(tmp_path, capsys):
     assert (p.splits / "E2.parquet").exists()
     assert pl.read_parquet(p.splits / "E2.parquet").height == 5
     assert "adfa" in capsys.readouterr().out
+
+
+def _adfa_pipeline(tmp_path, monkeypatch):
+    from tests.fixtures.synthetic import make_synthetic_raw
+    monkeypatch.setattr("hids.cli.code_version", lambda repo: ("abc", False))
+    make_synthetic_raw(tmp_path / "data/raw")
+    r = ["--root", str(tmp_path)]
+    assert main(r + ["ingest", "adfa"]) == 0
+    assert main(r + ["split", "--experiment", "E2"]) == 0
+    return r
+
+
+def _bench(r, sizes, capsys):
+    capsys.readouterr()
+    code = main(r + ["bench", "run", "--experiment", "E2", "--models", "seq_stide",
+                     "--feature-sets", "F4", "--window-sizes", sizes])
+    return code, capsys.readouterr()
+
+
+def test_adding_a_window_size_does_not_rerun_existing_sizes(tmp_path, monkeypatch, capsys):
+    r = _adfa_pipeline(tmp_path, monkeypatch)
+    assert main(r + ["window", "--experiment", "E2", "--window-sizes", "100"]) == 0
+    code, out = _bench(r, "100", capsys)
+    assert code == 0 and "executed=1 skipped_existing=0" in out.out
+    assert main(r + ["window", "--experiment", "E2", "--window-sizes", "250"]) == 0
+    code, out = _bench(r, "100,250", capsys)
+    assert code == 0 and "executed=1 skipped_existing=1" in out.out
+
+
+def _shrink_and_reingest(tmp_path, r):
+    (tmp_path / "data/raw/adfa/Training_Data_Master/UTD-0001.txt").write_text("3 4 5 ")
+    assert main(r + ["ingest", "adfa"]) == 0
+
+
+def test_bench_run_refuses_stale_windows_after_reingest(tmp_path, monkeypatch, capsys):
+    r = _adfa_pipeline(tmp_path, monkeypatch)
+    assert main(r + ["window", "--experiment", "E2", "--window-sizes", "100"]) == 0
+    _shrink_and_reingest(tmp_path, r)
+    code, out = _bench(r, "100", capsys)
+    assert code == 1 and "hids split" in out.err and "hids window" in out.err
+    assert not (tmp_path / "results/runs").exists() or not list(
+        (tmp_path / "results/runs").glob("*.parquet"))
+
+
+def test_window_refuses_split_from_old_traces(tmp_path, monkeypatch, capsys):
+    r = _adfa_pipeline(tmp_path, monkeypatch)
+    _shrink_and_reingest(tmp_path, r)
+    capsys.readouterr()
+    assert main(r + ["window", "--experiment", "E2", "--window-sizes", "100"]) == 1
+    assert "hids split" in capsys.readouterr().err
+
+
+def test_bench_run_refuses_windows_from_old_split(tmp_path, monkeypatch, capsys):
+    r = _adfa_pipeline(tmp_path, monkeypatch)
+    assert main(r + ["window", "--experiment", "E2", "--window-sizes", "100"]) == 0
+    assert main(r + ["split", "--experiment", "E2"]) == 0  # same content, but rewritten ok
+    code, _ = _bench(r, "100", capsys)
+    assert code == 0  # identical split bytes => lineage still matches

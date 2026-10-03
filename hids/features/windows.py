@@ -8,6 +8,8 @@ import numpy as np
 import polars as pl
 
 from hids.features.store import SequenceStore
+from hids.lineage import (sha256_file, splits_file, windows_file, windows_lineage_file,
+                          write_lineage)
 from hids.paths import Paths
 
 _SCHEMA = {
@@ -81,16 +83,27 @@ def cap_windows(windows: pl.DataFrame, max_per_session: int, seed: int) -> pl.Da
 
 
 def window_codes(store: SequenceStore, windows: pl.DataFrame) -> list[np.ndarray]:
-    return [store.seqs[(t, tid)].codes[s:e] for t, tid, s, e in
-            windows.select("trace_id", "tid", "start_pos", "end_pos").iter_rows()]
+    out = []
+    for t, tid, s, e, n in windows.select("trace_id", "tid", "start_pos", "end_pos",
+                                          "n_events").iter_rows():
+        codes = store.seqs[(t, tid)].codes
+        if e > len(codes) or e - s != n:
+            raise ValueError(
+                f"stale or corrupt window ({t}|{tid}|{s}): end_pos={e} n_events={n} but "
+                f"the sequence has {len(codes)} events; rerun `hids split` / `hids window`")
+        out.append(codes[s:e])
+    return out
 
 
 def save_windows(paths: Paths, experiment: str, w: int, df: pl.DataFrame) -> Path:
-    p = paths.windows / experiment / f"w={w}.parquet"
+    p = windows_file(paths, experiment, w)
     p.parent.mkdir(parents=True, exist_ok=True)
     df.write_parquet(p)
+    write_lineage(windows_lineage_file(paths, experiment, w), {
+        "traces_hash": sha256_file(paths.traces_file),
+        "splits_hash": sha256_file(splits_file(paths, experiment))})
     return p
 
 
 def load_windows(paths: Paths, experiment: str, w: int) -> pl.DataFrame:
-    return pl.read_parquet(paths.windows / experiment / f"w={w}.parquet")
+    return pl.read_parquet(windows_file(paths, experiment, w))

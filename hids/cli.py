@@ -18,6 +18,8 @@ from hids.datasets.ingest import IngestFailed, ingest_source
 from hids.datasets.lidds import verify_lidds
 from hids.features.store import build_store
 from hids.features.windows import cap_windows, load_windows, make_windows, save_windows
+from hids.lineage import (splits_file, splits_lineage_file, splits_stale, stale_windows,
+                          windows_file, windows_lineage_file)
 from hids.models.registry import REGISTRY
 from hids.paths import Paths
 from hids.report.leaderboard import write_leaderboards
@@ -67,6 +69,11 @@ def _cmd_split(a, paths, cfg) -> int:
 
 
 def _cmd_window(a, paths, cfg) -> int:
+    if splits_stale(paths, a.experiment):
+        print(f"error: split {a.experiment} was not derived from the current "
+              f"traces.parquet (re-ingested?); rerun `hids split --experiment {a.experiment}`",
+              file=sys.stderr)
+        return 1
     splits = load_splits(paths, a.experiment)
     store = build_store(read_events(paths), splits["trace_id"].to_list())
     for w in _csv(a.window_sizes, int) or cfg.window_sizes:
@@ -107,13 +114,21 @@ def _cmd_bench(a, paths, cfg) -> int:
         for s in runs:
             print(f"{s.model} {s.feature_set} w={s.window_size} {s.dataset}")
         return 0
+    stale = [w for w in sizes if stale_windows(paths, a.experiment, w)]
+    if stale:
+        print(f"error: window file(s) for w={stale} are missing lineage or were not derived "
+              f"from the current traces and split; rerun `hids split --experiment "
+              f"{a.experiment}` / `hids window --experiment {a.experiment}`", file=sys.stderr)
+        return 1
     store = build_store(read_events(paths), splits["trace_id"].to_list())
     windows = {w: load_windows(paths, a.experiment, w) for w in sizes}
-    files = [paths.splits / f"{a.experiment}.parquet"] + [
-        paths.windows / a.experiment / f"w={w}.parquet" for w in sizes]
+    fingerprint = {w: data_fingerprint([
+        splits_file(paths, a.experiment), splits_lineage_file(paths, a.experiment),
+        windows_file(paths, a.experiment, w),
+        windows_lineage_file(paths, a.experiment, w)]) for w in sizes}
     ctx = RunContext(paths=paths, cfg=cfg, store=store, windows=windows, registry=REGISTRY,
                      code_version=version, is_dirty=dirty,
-                     fingerprint=data_fingerprint(files), splits=splits)
+                     fingerprint=fingerprint, splits=splits)
     summary = run_batch(runs, ctx)
     compact_results(paths)
     print(f"executed={summary.executed} skipped_existing={summary.skipped_existing} "

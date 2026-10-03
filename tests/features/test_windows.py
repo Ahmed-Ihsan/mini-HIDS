@@ -163,3 +163,17 @@ def test_zero_stride_raises():
         window_positions(100, 10, 1, stride=0)
     with pytest.raises(ValueError):
         window_positions(100, 1, 1)
+
+
+def test_window_codes_rejects_out_of_bounds_window():
+    store = SequenceStore(codebook=["a", "b", "c"], seqs={("t", 1): seq(20)},
+                          trace_meta={"t": meta("adfa", "t")})
+    splits = pl.DataFrame({"trace_id": ["t"], "split": ["train"], "role": ["normal"],
+                           "dataset": ["adfa"]})
+    w = make_windows(store, splits, 10, CFG)
+    assert len(window_codes(store, w)) == w.height
+    bad = w.with_columns(end_pos=pl.col("end_pos") + 50, n_events=pl.col("n_events") + 50)
+    with pytest.raises(ValueError, match="stale or corrupt"):
+        window_codes(store, bad)
+    with pytest.raises(ValueError, match="stale or corrupt"):
+        window_codes(store, w.with_columns(n_events=pl.col("n_events") + 1))
