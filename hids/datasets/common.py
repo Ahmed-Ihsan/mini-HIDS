@@ -66,6 +66,13 @@ class TraceData:
     stats: IngestStats
 
 
+@dataclass
+class VerifyReport:
+    ok: bool
+    counts: dict[str, int]
+    problems: list[str]
+
+
 def make_trace_id(source: str, scenario: str, session_id: str) -> str:
     return f"{source}:{scenario}:{session_id}"
 
