@@ -33,17 +33,17 @@ def test_smoke_end_to_end(tmp_path, monkeypatch):
     start = time.monotonic()
     run_pipeline(tmp_path, monkeypatch)
     runs = pl.read_parquet(tmp_path / "results/runs.parquet")
-    assert set(runs["status"]) <= {"ok", "skipped_insufficient_data"}
+    for exp in ("E1", "E2", "E3"):
+        assert set(runs.filter(pl.col("experiment") == exp)["status"]) == {"ok"}, exp
     assert set(runs["model"]) == set(REGISTRY)
-    lr = runs.filter((pl.col("experiment") == "E2") & (pl.col("model") == "sk_logreg_l2"))
-    print("E2 logreg pr_auc:", lr["pr_auc"].to_list())
-    assert lr["pr_auc"][0] >= 0.9  # labels flow end to end
+    lr = runs.filter((pl.col("experiment") == "E2") & (pl.col("dataset") == "adfa")
+                     & (pl.col("model") == "sk_logreg_l2"))
+    assert lr.height > 0 and all(v >= 0.9 for v in lr["pr_auc"])  # labels flow end to end
     assert any((tmp_path / "reports/leaderboards").glob("E3__e3__*"))
     assert time.monotonic() - start < 120
 
 
-VOLATILE = ["run_id", "data_fingerprint", "train_time_s", "infer_time_per_window_ms",
-            "started_at", "finished_at"]
+VOLATILE = ["train_time_s", "infer_time_per_window_ms", "started_at", "finished_at"]
 KEYS = ["experiment", "dataset", "model", "feature_set", "window_size"]
 
 
@@ -54,5 +54,5 @@ def test_smoke_reproducible(tmp_path, monkeypatch):
         root = tmp_path / name
         run_pipeline(root, monkeypatch)
         df = pl.read_parquet(root / "results/runs.parquet")
-        frames.append(df.drop(VOLATILE, strict=False).sort(KEYS))
+        frames.append(df.drop(VOLATILE, strict=True).sort(KEYS))
     assert_frame_equal(frames[0], frames[1])
