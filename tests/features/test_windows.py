@@ -148,3 +148,18 @@ def test_window_codes_are_views_and_save_load(tmp_path):
     p = save_windows(Paths(tmp_path), "E1", 4, w)
     assert p == tmp_path / "data/processed/windows/E1/w=4.parquet"
     assert load_windows(Paths(tmp_path), "E1", 4).equals(w)
+
+
+def test_stride_follows_config_ratio():
+    sp = splits([("T1", "test", "attack", "d")])
+    w = make_windows(store(), sp, 8, load_config(stride_ratio=0.25)).filter(
+        pl.col("trace_id") == "T1", pl.col("tid") == 1)
+    assert w["start_pos"].to_list() == [0, 2, 4]  # stride 2; tail (4,12) already covered
+    assert window_positions(12, 8, 1, stride=2)[:2] == [(0, 8, False), (2, 10, False)]
+
+
+def test_zero_stride_raises():
+    with pytest.raises(ValueError):
+        window_positions(100, 10, 1, stride=0)
+    with pytest.raises(ValueError):
+        window_positions(100, 1, 1)

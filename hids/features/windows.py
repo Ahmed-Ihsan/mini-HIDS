@@ -21,8 +21,11 @@ _SCHEMA = {
 }
 
 
-def window_positions(n: int, w: int, min_partial: int) -> list[tuple[int, int, bool]]:
-    stride = w // 2
+def window_positions(n: int, w: int, min_partial: int,
+                     stride: int | None = None) -> list[tuple[int, int, bool]]:
+    stride = w // 2 if stride is None else stride
+    if stride < 1:
+        raise ValueError(f"stride must be >= 1, got {stride}")
     floor = w // 4
     if n < w:
         return [(0, n, True)] if n >= max(min_partial, floor) else []
@@ -44,7 +47,8 @@ def make_windows(store: SequenceStore, splits: pl.DataFrame, w: int, cfg) -> pl.
         if trace_id not in info:
             continue
         sp, meta, seq = info[trace_id], store.trace_meta[trace_id], store.seqs[(trace_id, tid)]
-        for s, e, partial in window_positions(len(seq.codes), w, cfg.partial_min_events):
+        for s, e, partial in window_positions(len(seq.codes), w, cfg.partial_min_events,
+                                           int(w * cfg.stride_ratio)):
             label = int(seq.labels[s:e].max())
             rows.append({
                 "window_id": f"{trace_id}|{tid}|{s}|{w}",
