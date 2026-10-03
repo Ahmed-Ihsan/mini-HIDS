@@ -58,8 +58,10 @@ def ingest_source(
     source: Literal["adfa", "lidds", "local"], paths: Paths, cfg: Config,
     to_text: Callable | None = None,
 ) -> IngestSummary:
-    paths.ensure()
     root = paths.raw / source
+    if not root.is_dir():
+        raise IngestFailed(f"{source}: raw directory not found: {root}")
+    paths.ensure()
     drop = cfg.non_syscall_events
     if source == "adfa":
         it = iter_adfa(root, load_i386_table())
@@ -103,10 +105,23 @@ def ingest_source(
         shutil.rmtree(staging, ignore_errors=True)
         raise
 
+    if not stat_rows:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise IngestFailed(f"{source}: no traces found under {root} "
+                           "(wrong or mis-nested directory?); previous ingest left untouched")
+
     traces = pl.DataFrame(trace_rows, schema=TRACE_SCHEMA, strict=False)
     stats = pl.DataFrame(stat_rows, schema=STATS_SCHEMA)
-    _replace_rows(paths.traces_file, source, traces, TRACE_SCHEMA)
     _replace_rows(paths.ingest_stats_file, source, stats, STATS_SCHEMA)
+    total = ok + failed
+    if total and failed / total > cfg.max_failed_trace_ratio:
+        # R14: stats stay inspectable, but the new events/traces are not swapped in.
+        shutil.rmtree(staging, ignore_errors=True)
+        raise IngestFailed(
+            f"{source}: failed ratio {failed / total:.3f} > {cfg.max_failed_trace_ratio} "
+            f"({failed}/{total}); first errors: {errors[:3]}; previous events/traces kept"
+        )
+    _replace_rows(paths.traces_file, source, traces, TRACE_SCHEMA)
     final = paths.events / source
     shutil.rmtree(final, ignore_errors=True)
     if (staging / source).exists():
@@ -116,10 +131,4 @@ def ingest_source(
         [{"source": s, **dataclasses.asdict(m)} for s, m in SOURCE_META.items()]
     ).write_parquet(paths.sources_file)
 
-    total = ok + failed
-    if total and failed / total > cfg.max_failed_trace_ratio:
-        raise IngestFailed(
-            f"{source}: failed ratio {failed / total:.3f} > {cfg.max_failed_trace_ratio} "
-            f"({failed}/{total}); first errors: {errors[:3]}"
-        )
     return IngestSummary(source, ok, failed, events)

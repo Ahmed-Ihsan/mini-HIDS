@@ -1,3 +1,5 @@
+import shutil
+
 import polars as pl
 import pytest
 
@@ -59,14 +61,48 @@ def _fake_loader(n_ok, n_bad):
     return gen
 
 
-def test_failure_ratio_raises(tmp_path, monkeypatch):
-    p = Paths(tmp_path)
+def test_failure_ratio_raises_keeps_previous_ingest(tmp_path, monkeypatch):
+    p = Paths(tmp_path); make_adfa(p.raw / "adfa")
+    ingest_source("adfa", p, load_config())
+    before = _snapshot(p)
     monkeypatch.setattr(ingest_mod, "iter_adfa", _fake_loader(98, 2))
     monkeypatch.setattr(ingest_mod, "write_trace_events", lambda paths, df: None)
     with pytest.raises(IngestFailed, match="parse_error: x"):
         ingest_source("adfa", p, load_config())
-    # stats written before raising
-    assert pl.read_parquet(p.ingest_stats_file).filter(pl.col("error").is_not_null()).height == 2
+    # R14: stats written (inspectable) but previous events/traces kept
+    stats = pl.read_parquet(p.ingest_stats_file)
+    assert stats.filter(pl.col("error").is_not_null()).filter(
+        pl.col("error").str.starts_with("parse_error")).height == 2
+    files, traces, _ = _snapshot(p)
+    assert files == before[0] and traces.equals(before[1])
+    assert not list(p.events.glob(".*staging"))
+
+
+def test_missing_raw_dir_raises_and_keeps_previous(tmp_path):
+    p = Paths(tmp_path); make_adfa(p.raw / "adfa")
+    ingest_source("adfa", p, load_config())
+    before = _snapshot(p)
+    with pytest.raises(IngestFailed, match="not found"):
+        ingest_source("lidds", p, load_config())
+    _assert_untouched(p, before)
+    shutil.rmtree(p.raw / "adfa")
+    with pytest.raises(IngestFailed, match="not found"):
+        ingest_source("adfa", p, load_config())
+    _assert_untouched(p, before)
+
+
+def test_zero_traces_raises_and_keeps_previous(tmp_path):
+    p = Paths(tmp_path); make_adfa(p.raw / "adfa")
+    ingest_source("adfa", p, load_config())
+    before = _snapshot(p)
+    nested = p.raw / "adfa" / "nested"
+    nested.mkdir()
+    for d in list((p.raw / "adfa").iterdir()):
+        if d != nested:
+            shutil.move(str(d), nested)
+    with pytest.raises(IngestFailed, match="no traces"):
+        ingest_source("adfa", p, load_config())
+    _assert_untouched(p, before)
 
 
 def test_duplicate_trace_id_raises(tmp_path, monkeypatch):
