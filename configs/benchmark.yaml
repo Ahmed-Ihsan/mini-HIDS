@@ -1,0 +1,26 @@
+seed: 42
+window_sizes: [100, 250, 500, 1000]
+stride_ratio: 0.5
+partial_min_events: 10
+max_windows_per_session: 200000
+local_split: [0.6, 0.2, 0.2]
+min_local_sessions: 5
+attack_split: [0.4, 0.2, 0.4]
+lidds_control_ratio: 0.5
+adfa_val_test_ratio: 0.5
+fpr_quantile: 0.99
+max_failed_trace_ratio: 0.01
+ngram_top_k: 2000
+dense_limit: 200000000
+stide_k: 6
+deeplog_top_g: 9
+cpu_workers: 16
+slow_workers: 4
+mem_floor_gb: 2
+timeouts_s: {fast: 900, medium: 3600, slow: 10800}
+bootstrap_resamples: 1000
+leak_flag_abs: 0.6
+leak_flag_margin: 0.1
+sysdig_snaplen: 1
+session_minutes: 30
+sysdig_image: docker.io/sysdig/sysdig:0.41.4
