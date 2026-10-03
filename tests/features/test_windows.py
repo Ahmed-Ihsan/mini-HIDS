@@ -1,0 +1,150 @@
+import numpy as np
+import polars as pl
+import pytest
+
+from hids.config import load_config
+from hids.features.store import Seq, SequenceStore
+from hids.features.windows import (cap_windows, load_windows, make_windows, save_windows,
+                                   window_codes, window_positions)
+from hids.paths import Paths
+
+CFG = load_config()
+
+
+@pytest.mark.parametrize("n,w,exp", [
+    (1000, 500, [(0, 500, False), (250, 750, False), (500, 1000, False)]),
+    (1100, 500, [(0, 500, False), (250, 750, False), (500, 1000, False)]),
+    (1200, 500, [(0, 500, False), (250, 750, False), (500, 1000, False), (700, 1200, False)]),
+    (130, 500, [(0, 130, True)]), (120, 500, []), (30, 100, [(0, 30, True)]), (9, 100, [])])
+def test_window_positions(n, w, exp):
+    assert window_positions(n, w, 10) == exp
+
+
+def seq(n, labels=None, ts=True, base=100):
+    return Seq(event_idx=np.arange(base, base + n, dtype=np.int64),
+               codes=np.arange(n, dtype=np.int32) % 3,
+               labels=np.array(labels if labels is not None else [0] * n, dtype=np.int8),
+               ts=np.arange(n, dtype=np.int64) * 10 if ts else None)
+
+
+def meta(src, sess, at=None, ls="dataset_trace"):
+    return {"source": src, "scenario": "sc", "session_id": sess, "attack_type": at,
+            "label_source": ls}
+
+
+def splits(rows):
+    return pl.DataFrame(rows, schema={"trace_id": pl.String, "split": pl.String,
+                                      "role": pl.String, "dataset": pl.String}, orient="row")
+
+
+def store():
+    lab = [0] * 4 + [1] * 4 + [0] * 4
+    return SequenceStore(
+        codebook=["a", "b", "c"],
+        seqs={("T1", 1): seq(12, lab), ("T1", 2): seq(8), ("T2", -1): seq(8, ts=False),
+              ("T3", 1): seq(8)},
+        trace_meta={"T1": meta("lidds", "T1", "exploit"), "T2": meta("adfa", "T2"),
+                    "T3": meta("lidds", "T3")})
+
+
+def test_window_label_is_max_and_attack_type_only_on_positive():
+    sp = splits([("T1", "test", "attack", "d"), ("T2", "train", "normal", "d")])
+    w = make_windows(store(), sp, 8, CFG).filter(pl.col("trace_id") == "T1", pl.col("tid") == 1)
+    # n=12, w=8: (0,8), (4,12) regular; stride 4
+    assert w["start_pos"].to_list() == [0, 4] and w["end_pos"].to_list() == [8, 12]
+    assert w["label"].to_list() == [1, 1]
+    assert w["attack_type"].to_list() == ["exploit", "exploit"]
+    t1_2 = make_windows(store(), sp, 8, CFG).filter(pl.col("trace_id") == "T1", pl.col("tid") == 2)
+    assert t1_2["label"].to_list() == [0] and t1_2["attack_type"].to_list() == [None]
+    w4 = make_windows(store(), sp, 4, CFG).filter(pl.col("trace_id") == "T1", pl.col("tid") == 1)
+    assert w4.filter(pl.col("start_pos") == 0)["attack_type"].to_list() == [None]
+    assert w4.filter(pl.col("start_pos") == 4)["attack_type"].to_list() == ["exploit"]
+    assert w4.filter(pl.col("start_pos") == 2)["label"].to_list() == [1]
+    assert w4.filter(pl.col("start_pos") == 8)["label"].to_list() == [0]
+
+
+def test_window_fields():
+    sp = splits([("T1", "test", "attack", "d"), ("T2", "train", "normal", "d")])
+    w = make_windows(store(), sp, 8, CFG)
+    r = w.filter(pl.col("window_id") == "T1|1|4|8").row(0, named=True)
+    assert (r["start_idx"], r["end_idx"], r["start_ts"], r["end_ts"]) == (104, 111, 40, 110)
+    assert (r["n_events"], r["is_partial"], r["window_size"]) == (8, False, 8)
+    assert (r["source"], r["role"], r["dataset"], r["label_source"]) == (
+        "lidds", "attack", "d", "dataset_trace")
+    t2 = w.filter(pl.col("trace_id") == "T2").row(0, named=True)
+    assert t2["tid"] == -1 and t2["start_ts"] is None and t2["end_ts"] is None
+    assert w.columns == [
+        "window_id", "split", "role", "dataset", "source", "scenario", "session_id",
+        "trace_id", "tid", "start_idx", "end_idx", "start_ts", "end_ts", "n_events",
+        "is_partial", "window_size", "label", "attack_type", "label_source",
+        "start_pos", "end_pos"]
+
+
+def test_windows_inherit_trace_split_and_never_mix():
+    sp = splits([("T1", "test", "attack", "d"), ("T2", "train", "normal", "d"),
+                 ("T3", "val", "normal", "d")])
+    w = make_windows(store(), sp, 4, CFG)
+    want = dict(zip(sp["trace_id"], sp["split"]))
+    assert all(want[t] == s for t, s in zip(w["trace_id"], w["split"]))
+    # each window sits inside one (trace, tid) sequence
+    for r in w.iter_rows(named=True):
+        n = len(store().seqs[(r["trace_id"], r["tid"])].codes)
+        assert 0 <= r["start_pos"] < r["end_pos"] <= n
+    assert set(w["trace_id"]) == {"T1", "T2", "T3"}
+    # trace not in splits is excluded
+    w2 = make_windows(store(), sp.filter(pl.col("trace_id") != "T3"), 4, CFG)
+    assert "T3" not in set(w2["trace_id"])
+    assert w2.equals(w2.sort("trace_id", "tid", "start_pos"))
+
+
+def test_window_ids_deterministic():
+    sp = splits([("T1", "test", "attack", "d"), ("T2", "train", "normal", "d")])
+    a, b = make_windows(store(), sp, 4, CFG), make_windows(store(), sp, 4, CFG)
+    assert a["window_id"].to_list() == b["window_id"].to_list()
+    assert a["window_id"].n_unique() == a.height
+    assert a["window_id"][0] == "T1|1|0|4"
+
+
+def _cap_frame():
+    rows = []
+    for src, sid, n in [("local", "s1", 10), ("lidds", "L", 10)]:
+        for i in range(n):
+            rows.append({"window_id": f"{sid}{i}", "source": src, "session_id": sid,
+                         "split": "train"})
+    rows += [{"window_id": f"s2_{i}", "source": "local", "session_id": "s2", "split": "train"}
+             for i in range(3)]
+    return pl.DataFrame(rows)
+
+
+def test_cap_only_local_per_session_split():
+    out = cap_windows(_cap_frame(), 4, 42)
+    assert out.filter(pl.col("source") == "local", pl.col("session_id") == "s1").height == 4
+    assert out.filter(pl.col("source") == "local", pl.col("session_id") == "s2").height == 3
+    assert out.filter(pl.col("source") == "lidds").height == 10
+    # seeded determinism and input order preserved
+    again = cap_windows(_cap_frame(), 4, 42)
+    assert out["window_id"].to_list() == again["window_id"].to_list()
+    order = _cap_frame()["window_id"].to_list()
+    ids = out["window_id"].to_list()
+    assert ids == sorted(ids, key=order.index)
+
+
+def test_cap_is_per_split():
+    df = pl.DataFrame({"window_id": [str(i) for i in range(12)], "source": ["local"] * 12,
+                       "session_id": ["s"] * 12, "split": ["train"] * 6 + ["val"] * 6})
+    out = cap_windows(df, 4, 1)
+    assert out.group_by("split").len().sort("split")["len"].to_list() == [4, 4]
+
+
+def test_window_codes_are_views_and_save_load(tmp_path):
+    sp = splits([("T1", "test", "attack", "d"), ("T2", "train", "normal", "d")])
+    st = store()
+    w = make_windows(st, sp, 4, CFG)
+    codes = window_codes(st, w)
+    assert len(codes) == w.height
+    r0 = w.row(0, named=True)
+    exp = st.seqs[(r0["trace_id"], r0["tid"])].codes[r0["start_pos"]:r0["end_pos"]]
+    assert np.array_equal(codes[0], exp) and np.shares_memory(codes[0], st.seqs[("T1", 1)].codes)
+    p = save_windows(Paths(tmp_path), "E1", 4, w)
+    assert p == tmp_path / "data/processed/windows/E1/w=4.parquet"
+    assert load_windows(Paths(tmp_path), "E1", 4).equals(w)
