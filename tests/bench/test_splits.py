@@ -200,3 +200,25 @@ def test_save_load_roundtrip(tmp_path):
     path = save_splits(p, "E2", df)
     assert path == p.splits / "E2.parquet" and path.exists()
     assert load_splits(p, "E2").equals(df)
+
+
+def test_lidds_scenario_assignments_independent_of_other_scenarios():
+    only_s1 = frame(lidds_rows("S1a", "S1", 10, "attack", "test")
+                    + lidds_rows("S1t", "S1", 4, "normal", "training")
+                    + lidds_rows("S1v", "S1", 4, "normal", "validation")
+                    + lidds_rows("S1e", "S1", 4, "normal", "test"))
+    more = pl.concat([only_s1, frame(lidds_rows("S0a", "S0", 9, "attack", "test")
+                                     + lidds_rows("S0t", "S0", 6, "normal", "training")),
+                      frame(lidds_rows("S2a", "S2", 7, "attack", "test"))])
+    a = split_lidds(only_s1, cfg()).sort("trace_id")
+    b = split_lidds(more, cfg()).filter(pl.col("trace_id").str.starts_with("S1")).sort("trace_id")
+    assert a.equals(b)
+
+
+def test_adfa_family_assignments_independent_of_other_families():
+    base = adfa_table()
+    extra = frame([mk(trace_id=f"aa{r:02d}", source="adfa", scenario="adfa", kind="attack",
+                      group="Aaaa", run=r) for r in range(6)])
+    a = split_adfa(base, cfg()).filter(pl.col("trace_id").str.starts_with("at"))
+    b = split_adfa(pl.concat([base, extra]), cfg()).filter(pl.col("trace_id").str.starts_with("at"))
+    assert a.equals(b)

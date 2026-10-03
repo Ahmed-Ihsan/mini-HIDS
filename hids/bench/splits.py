@@ -6,6 +6,7 @@ windowing, so overlapping windows can never leak across splits.
 from __future__ import annotations
 
 import math
+import zlib
 from pathlib import Path
 from typing import Literal
 
@@ -63,8 +64,17 @@ def split_local(t: pl.DataFrame, cfg: Config) -> pl.DataFrame:
     return _frame([(i, m[i], "normal") for i in ids])
 
 
+def _rng(seed: int, *keys: int) -> np.random.Generator:
+    """One independent stream per (scenario/family, phase): adding a scenario never
+    reshuffles the others (R13)."""
+    return np.random.default_rng([seed, *keys])
+
+
+def _crc(s: str) -> int:
+    return zlib.crc32(s.encode())
+
+
 def split_lidds(t: pl.DataFrame, cfg: Config) -> pl.DataFrame:
-    rng = np.random.default_rng(cfg.seed)
     ld = t.filter(pl.col("source") == "lidds").sort("trace_id")
     rows: list[tuple[str, str, str]] = []
 
@@ -75,6 +85,7 @@ def split_lidds(t: pl.DataFrame, cfg: Config) -> pl.DataFrame:
         if len(ids) < 3:
             rows += [(i, "test", "attack") for i in ids]
             continue
+        rng = _rng(cfg.seed, _crc(scen), 0)
         perm = [ids[j] for j in rng.permutation(len(ids))]
         m = _spread(perm, allocate(len(ids), cfg.attack_split))
         rows += [(i, m[i], "attack") for i in ids]
@@ -92,6 +103,7 @@ def split_lidds(t: pl.DataFrame, cfg: Config) -> pl.DataFrame:
                               & (pl.col("native_split") == native))["trace_id"].to_list()
             if not ids:
                 continue
+            rng = _rng(cfg.seed, _crc(scen), 1, _crc(native))
             perm = [ids[j] for j in rng.permutation(len(ids))]
             n_norm = math.floor(len(ids) * (1 - cfg.lidds_control_ratio) + 1e-9)
             rows += [(i, nat[native], "normal") for i in perm[:n_norm]]
@@ -100,7 +112,6 @@ def split_lidds(t: pl.DataFrame, cfg: Config) -> pl.DataFrame:
 
 
 def split_adfa(t: pl.DataFrame, cfg: Config) -> pl.DataFrame:
-    rng = np.random.default_rng(cfg.seed)
     ad = t.filter(pl.col("source") == "adfa").sort("trace_id")
     rows: list[tuple[str, str, str]] = []
     norm = ad.filter(pl.col("kind") == "normal")
@@ -112,7 +123,7 @@ def split_adfa(t: pl.DataFrame, cfg: Config) -> pl.DataFrame:
     rows += [(i, "train", "normal")
              for i in norm.filter(pl.col("native_split") == "training")["trace_id"]]
     vids = norm.filter(pl.col("native_split") == "validation")["trace_id"].to_list()
-    perm = [vids[j] for j in rng.permutation(len(vids))]
+    perm = [vids[j] for j in _rng(cfg.seed, 2).permutation(len(vids))]
     n_val = int(len(vids) * cfg.adfa_val_test_ratio)
     rows += [(i, "val", "normal") for i in perm[:n_val]]
     rows += [(i, "test", "normal") for i in perm[n_val:]]
@@ -125,7 +136,7 @@ def split_adfa(t: pl.DataFrame, cfg: Config) -> pl.DataFrame:
             counts = allocate(len(runs), cfg.attack_split)
         except ValueError as e:
             raise ValueError(f"ADFA attack family {fam!r} has {len(runs)} runs: {e}") from e
-        perm = [runs[j] for j in rng.permutation(len(runs))]
+        perm = [runs[j] for j in _rng(cfg.seed, _crc(fam), 0).permutation(len(runs))]
         m = _spread(perm, counts)
         for tid, run in zip(f["trace_id"], f["run"]):
             rows.append((tid, m[run], "attack"))
