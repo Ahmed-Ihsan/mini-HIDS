@@ -21,7 +21,7 @@ class Paths:
     @property
     def ingest_stats_file(self) -> Path: return self.processed / "ingest_stats.parquet"
     @property
-    def sources_file(self) -> Path: return self.processed / "sources.json"
+    def sources_file(self) -> Path: return self.processed / "sources.parquet"
     @property
     def splits(self) -> Path: return self.processed / "splits"
     @property

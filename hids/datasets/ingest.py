@@ -4,6 +4,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import shutil
+import types
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
@@ -70,35 +71,47 @@ def ingest_source(
     else:
         raise ValueError(f"unknown source: {source}")
 
-    shutil.rmtree(paths.events / source, ignore_errors=True)
+    staging = paths.events / f".{source}.staging"
+    shutil.rmtree(staging, ignore_errors=True)
+    stage_paths = types.SimpleNamespace(events=staging)
 
     seen: set[str] = set()
     trace_rows: list[dict] = []
     stat_rows: list[dict] = []
     errors: list[str] = []
     ok = failed = events = 0
-    for td in it:
-        tid = td.stats.trace_id
-        if tid in seen:
-            raise IngestFailed(f"duplicate trace_id: {tid}")
-        seen.add(tid)
-        err = td.stats.error
-        stat_rows.append({"source": source, **dataclasses.asdict(td.stats)})
-        if err is None and td.events is not None:
-            write_trace_events(paths, td.events)
-            trace_rows.append({c: td.trace.get(c) for c in TRACE_COLUMNS})
-            ok += 1
-            events += td.events.height
-        elif err in SKIPPED_ERRORS:
-            pass
-        else:
-            failed += 1
-            errors.append(f"{tid}: {err or 'no events'}")
+    try:
+        for td in it:
+            tid = td.stats.trace_id
+            if tid in seen:
+                raise IngestFailed(f"duplicate trace_id: {tid}")
+            seen.add(tid)
+            err = td.stats.error
+            stat_rows.append({"source": source, **dataclasses.asdict(td.stats)})
+            if err is None and td.events is not None:
+                write_trace_events(stage_paths, td.events)
+                trace_rows.append({c: td.trace.get(c) for c in TRACE_COLUMNS})
+                ok += 1
+                events += td.events.height
+            elif err in SKIPPED_ERRORS:
+                pass
+            else:
+                failed += 1
+                errors.append(f"{tid}: {err or 'no events'}")
+
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
 
     traces = pl.DataFrame(trace_rows, schema=TRACE_SCHEMA, strict=False)
     stats = pl.DataFrame(stat_rows, schema=STATS_SCHEMA)
     _replace_rows(paths.traces_file, source, traces, TRACE_SCHEMA)
     _replace_rows(paths.ingest_stats_file, source, stats, STATS_SCHEMA)
+    final = paths.events / source
+    shutil.rmtree(final, ignore_errors=True)
+    if (staging / source).exists():
+        (staging / source).replace(final)
+    shutil.rmtree(staging, ignore_errors=True)
     pl.DataFrame(
         [{"source": s, **dataclasses.asdict(m)} for s, m in SOURCE_META.items()]
     ).write_parquet(paths.sources_file)

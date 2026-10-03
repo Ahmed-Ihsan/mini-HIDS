@@ -80,3 +80,46 @@ def test_duplicate_trace_id_raises(tmp_path, monkeypatch):
     monkeypatch.setattr(ingest_mod, "iter_adfa", twice)
     with pytest.raises(IngestFailed, match="duplicate trace_id"):
         ingest_source("adfa", p, load_config())
+
+
+def _snapshot(p):
+    files = sorted(str(f.relative_to(p.events)) for f in p.events.rglob("*.parquet"))
+    return (files, pl.read_parquet(p.traces_file), pl.read_parquet(p.ingest_stats_file))
+
+
+def _assert_untouched(p, before):
+    files, traces, stats = _snapshot(p)
+    assert files == before[0]
+    assert traces.equals(before[1]) and stats.equals(before[2])
+    assert not list(p.events.glob(".*staging"))
+
+
+def test_loader_raising_midway_leaves_previous_ingest(tmp_path, monkeypatch):
+    p = Paths(tmp_path); make_adfa(p.raw / "adfa")
+    ingest_source("adfa", p, load_config())
+    before = _snapshot(p)
+    real = ingest_mod.iter_adfa
+
+    def boom(root, table):
+        yield next(iter(real(root, table)))
+        raise RuntimeError("boom")
+    monkeypatch.setattr(ingest_mod, "iter_adfa", boom)
+    with pytest.raises(RuntimeError):
+        ingest_source("adfa", p, load_config())
+    _assert_untouched(p, before)
+
+
+def test_duplicate_trace_id_leaves_previous_ingest(tmp_path, monkeypatch):
+    p = Paths(tmp_path); make_adfa(p.raw / "adfa")
+    ingest_source("adfa", p, load_config())
+    before = _snapshot(p)
+    real = ingest_mod.iter_adfa
+
+    def twice(root, table):
+        first = next(iter(real(root, table)))
+        yield first
+        yield first
+    monkeypatch.setattr(ingest_mod, "iter_adfa", twice)
+    with pytest.raises(IngestFailed, match="duplicate trace_id"):
+        ingest_source("adfa", p, load_config())
+    _assert_untouched(p, before)
