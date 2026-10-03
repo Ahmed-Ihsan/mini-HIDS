@@ -60,3 +60,37 @@ def test_plan_filters_by_inputs():
         ("sk_logreg_l2", "F1"), ("sk_random_forest", "F1"),
         ("pyod_iforest", "F1"), ("pyod_ecod", "F1"), ("seq_stide", "F4")}
     assert all(r.experiment == "E2" and r.seed == 42 and r.window_size == 100 for r in runs)
+
+
+def test_data_fingerprint_directory_names_matter(tmp_path):
+    for d in "AB":
+        (tmp_path / d).mkdir()
+    (tmp_path / "A" / "w.parquet").write_bytes(b"x")
+    (tmp_path / "B" / "w.parquet").write_bytes(b"y")
+    f1 = data_fingerprint([tmp_path / "A" / "w.parquet", tmp_path / "B" / "w.parquet"])
+    (tmp_path / "A" / "w.parquet").write_bytes(b"y")
+    (tmp_path / "B" / "w.parquet").write_bytes(b"x")
+    f2 = data_fingerprint([tmp_path / "A" / "w.parquet", tmp_path / "B" / "w.parquet"])
+    assert f1 != f2
+    (tmp_path / "C").mkdir()
+    (tmp_path / "C" / "w.parquet").write_bytes(b"x")
+    (tmp_path / "A" / "w.parquet").unlink()
+    f3 = data_fingerprint([tmp_path / "C" / "w.parquet", tmp_path / "B" / "w.parquet"])
+    assert f3 != f2
+
+
+def test_code_version_untracked_files(tmp_path):
+    _git(tmp_path, "init")
+    _git(tmp_path, "config", "user.email", "t@t")
+    _git(tmp_path, "config", "user.name", "t")
+    (tmp_path / ".gitignore").write_text("ignored.txt\n")
+    (tmp_path / "f.txt").write_text("a")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-m", "x")
+    (tmp_path / "ignored.txt").write_text("zzz")
+    assert code_version(tmp_path)[1] is False
+    (tmp_path / "new_mod.py").write_text("A")
+    va, dirty = code_version(tmp_path)
+    assert dirty is True and "+" in va
+    (tmp_path / "new_mod.py").write_text("B")
+    assert code_version(tmp_path)[0] != va

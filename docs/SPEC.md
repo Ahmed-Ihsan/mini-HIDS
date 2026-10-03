@@ -312,7 +312,7 @@ Scores: `results/scores/<run_id>.parquet` with `window_id, score`.
 ### 12.1 Run plan
 - `hids bench plan --experiment E…` enumerates runs into `results/plan/<experiment>.parquet` and prints run count and estimated cost.
 - **Compatibility rules** (a combination is enumerated only if all hold): feature set ∈ model `inputs` (§8.1); F5 only if `timestamp_available` for every source in the experiment (§3.2, §7.2); models requiring `ppid`/`exe` only where available (§3.2). `dense_only` models on F2/F3 are enumerated and become `skipped_memory` at runtime if the dense size exceeds the limit (§7.2). Supervised runs on scenarios with < 3 attack recordings become `skipped_insufficient_data`.
-- **`code_version`** = git commit hash; if the working tree is dirty, commit hash + `+` + sha256 of `git diff HEAD` (first 12 hex) and `is_dirty = true`. A full benchmark refuses to start when dirty unless `--allow-dirty`.
+- **`code_version`** = git commit hash; if the working tree is dirty (tracked changes or untracked non-ignored files), commit hash + `+` + first 12 hex of sha256 over `git diff HEAD` and each untracked file's path and bytes, and `is_dirty = true`. A full benchmark refuses to start when dirty unless `--allow-dirty`.
 - **`data_fingerprint`** = sha256 over the experiment's split file and the window files used by the run.
 - **`run_id`** = sha256(identity fields, `code_version`, `data_fingerprint`). Any code or data change yields new run ids; old results are never silently reused.
 - **Order:** cost class fast → medium → slow; within a class, by experiment then window size.

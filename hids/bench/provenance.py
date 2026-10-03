@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 from dataclasses import asdict, dataclass
 from importlib import metadata
@@ -27,22 +28,40 @@ def _git(repo: Path, *args: str) -> str:
                           text=True).stdout
 
 
+def _lp(h, data: bytes) -> None:
+    h.update(len(data).to_bytes(8, "big"))
+    h.update(data)
+
+
 def code_version(repo: Path) -> tuple[str, bool]:
     """`repo` is the source repo of the hids package (never the data root)."""
     head = _git(repo, "rev-parse", "HEAD").strip()
-    if not _git(repo, "status", "--porcelain").strip():
-        return head, False
     diff = subprocess.run(["git", "diff", "HEAD"], cwd=repo, check=True,
                           capture_output=True).stdout
-    return f"{head}+{hashlib.sha256(diff).hexdigest()[:12]}", True
+    untracked = subprocess.run(["git", "ls-files", "--others", "--exclude-standard", "-z"],
+                               cwd=repo, check=True, capture_output=True).stdout
+    paths = sorted(p for p in untracked.split(b"\0") if p)
+    if not diff and not paths:
+        return head, False
+    h = hashlib.sha256()
+    _lp(h, diff)
+    for p in paths:
+        _lp(h, p)
+        _lp(h, (Path(repo) / os.fsdecode(p)).read_bytes())
+    return f"{head}+{h.hexdigest()[:12]}", True
 
 
 def data_fingerprint(files: Sequence[Path]) -> str:
+    files = [Path(p) for p in files]
+    if not files:
+        return hashlib.sha256().hexdigest()
+    base = Path(os.path.commonpath(files)) if len(files) > 1 else files[0].parent
+    if len(files) > 1 and base in files:
+        base = base.parent
     h = hashlib.sha256()
-    for f in sorted(Path(p) for p in files):
-        h.update(f.name.encode() + b"\0")
-        h.update(f.read_bytes())
-        h.update(b"\0")
+    for rel, f in sorted((f.relative_to(base).as_posix(), f) for f in files):
+        _lp(h, rel.encode())
+        _lp(h, f.read_bytes())
     return h.hexdigest()
 
 
