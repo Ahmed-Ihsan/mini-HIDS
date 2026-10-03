@@ -55,6 +55,8 @@ def iter_adfa(root: Path, table: dict[int, str]) -> Iterator[TraceData]:
                 stats.malformed_lines += 1
                 continue
             n = int(tok)
+            if n not in table:
+                stats.unknown_syscalls += 1
             names.append(table.get(n, f"unknown_{n}"))
         stats.raw_events = stats.final_events = len(names)
         trace = dict.fromkeys(TRACE_COLUMNS)

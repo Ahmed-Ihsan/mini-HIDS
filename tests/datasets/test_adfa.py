@@ -17,6 +17,7 @@ def test_training_trace(tmp_path):
     assert td.events["syscall"].to_list() == ["read", "write", "close"]
     assert td.events["event_idx"].to_list() == [0, 1, 2] and td.events["timestamp"].null_count() == 3
     assert td.trace["native_split"] == "training" and td.trace["kind"] == "normal"
+    assert td.stats.unknown_syscalls == 0
     assert list(td.trace) == TRACE_COLUMNS and td.trace["n_events"] == 3
     assert td.trace["source_file"] == "adfa/Training_Data_Master/UTD-0001.txt"
     assert set(td.events["label_source"]) == {"dataset_trace"}
@@ -28,6 +29,7 @@ def test_attack_trace_labels_family_and_run(tmp_path):
     assert td.events["syscall"][2] == "unknown_9999"
     assert (td.trace["group"], td.trace["run"], td.trace["native_split"]) == ("Adduser", 1, None)
     assert td.trace["kind"] == "attack"
+    assert td.stats.unknown_syscalls == 1
 
 
 def test_empty_trace_skipped_and_counted(tmp_path):

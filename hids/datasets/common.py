@@ -57,6 +57,7 @@ class IngestStats:
     malformed_lines: int = 0
     final_events: int = 0
     error: str | None = None
+    unknown_syscalls: int = 0
 
 
 @dataclass
