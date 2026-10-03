@@ -1,0 +1,9 @@
+# captured and derived data (private, never commit)
+data/
+results/
+reports/
+
+# python
+.venv/
+__pycache__/
+*.pyc
