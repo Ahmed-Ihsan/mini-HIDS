@@ -1,0 +1,172 @@
+"""The `hids` command line."""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+import polars as pl
+
+import hids
+from hids.bench.provenance import code_version, data_fingerprint, plan_runs
+from hids.bench.runner import RunContext, compact_results, run_batch
+from hids.bench.splits import assign_splits, load_splits, save_splits
+from hids.config import load_config
+from hids.datasets.adfa import verify_adfa
+from hids.datasets.common import read_events
+from hids.datasets.ingest import IngestFailed, ingest_source
+from hids.datasets.lidds import verify_lidds
+from hids.features.store import build_store
+from hids.features.windows import cap_windows, load_windows, make_windows, save_windows
+from hids.models.registry import REGISTRY
+from hids.paths import Paths
+from hids.report.leaderboard import write_leaderboards
+
+EXPERIMENTS = ["E1", "E2", "E3"]
+DEFAULT_FEATURE_SETS = ["F1", "F4"]
+
+
+def _csv(s: str | None, cast=str) -> list | None:
+    return [cast(x) for x in s.split(",") if x] if s else None
+
+
+def _saved_sizes(paths: Paths, exp: str) -> list[int]:
+    d = paths.windows / exp
+    return sorted(int(f.stem.split("=")[1]) for f in d.glob("w=*.parquet")) if d.is_dir() else []
+
+
+def _cmd_data_verify(a, paths, cfg) -> int:
+    ok = True
+    for name, fn in (("adfa", verify_adfa), ("lidds", verify_lidds)):
+        r = fn(paths.raw / name)
+        print(f"{name}: ok={r.ok} counts={r.counts}")
+        for p in r.problems:
+            print(f"  problem: {p}")
+        ok &= r.ok
+    return 0 if ok else 1
+
+
+def _cmd_ingest(a, paths, cfg) -> int:
+    try:
+        s = ingest_source(a.source, paths, cfg)
+    except IngestFailed as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    print(f"{s.source}: ok={s.traces_ok} failed={s.traces_failed} events={s.events}")
+    return 0
+
+
+def _cmd_split(a, paths, cfg) -> int:
+    df = assign_splits(pl.read_parquet(paths.traces_file), a.experiment, cfg)
+    save_splits(paths, a.experiment, df)
+    counts = df.group_by("dataset", "split", "role").agg(n=pl.len()).sort(
+        "dataset", "split", "role")
+    for r in counts.iter_rows(named=True):
+        print(f"{r['dataset']} {r['split']} {r['role']}: {r['n']}")
+    return 0
+
+
+def _cmd_window(a, paths, cfg) -> int:
+    splits = load_splits(paths, a.experiment)
+    store = build_store(read_events(paths), splits["trace_id"].to_list())
+    for w in _csv(a.window_sizes, int) or cfg.window_sizes:
+        df = cap_windows(make_windows(store, splits, w, cfg),
+                         cfg.max_windows_per_session, cfg.seed)
+        save_windows(paths, a.experiment, w, df)
+        print(f"w={w}: {df.height} windows")
+    return 0
+
+
+def _bench_args(a, paths, cfg, splits):
+    datasets = sorted(splits["dataset"].unique().to_list())
+    models = _csv(a.models) or list(REGISTRY)
+    unknown = [m for m in models if m not in REGISTRY]
+    if unknown:
+        raise SystemExit(f"unknown model(s): {unknown}")
+    sizes = _csv(a.window_sizes, int) or _saved_sizes(paths, a.experiment) or cfg.window_sizes
+    fsets = _csv(a.feature_sets) or DEFAULT_FEATURE_SETS
+    reg = {m: REGISTRY[m] for m in models}
+    return plan_runs(a.experiment, datasets, reg, fsets, sizes, cfg.seed), sizes
+
+
+def _cmd_bench(a, paths, cfg) -> int:
+    if a.action == "status":
+        runs = compact_results(paths)
+        for r in runs.group_by("status").agg(n=pl.len()).sort("status").iter_rows():
+            print(f"{r[0]}: {r[1]}")
+        return 0
+    if a.action == "run":
+        version, dirty = code_version(Path(hids.__file__).resolve().parents[1])
+        if dirty and not a.allow_dirty:
+            print("working tree is dirty; commit or pass --allow-dirty", file=sys.stderr)
+            return 2
+    splits = load_splits(paths, a.experiment)
+    runs, sizes = _bench_args(a, paths, cfg, splits)
+    if a.action == "plan":
+        print(f"{len(runs)} runs")
+        for s in runs:
+            print(f"{s.model} {s.feature_set} w={s.window_size} {s.dataset}")
+        return 0
+    store = build_store(read_events(paths), splits["trace_id"].to_list())
+    windows = {w: load_windows(paths, a.experiment, w) for w in sizes}
+    files = [paths.splits / f"{a.experiment}.parquet"] + [
+        paths.windows / a.experiment / f"w={w}.parquet" for w in sizes]
+    ctx = RunContext(paths=paths, cfg=cfg, store=store, windows=windows, registry=REGISTRY,
+                     code_version=version, is_dirty=dirty,
+                     fingerprint=data_fingerprint(files), splits=splits)
+    summary = run_batch(runs, ctx)
+    compact_results(paths)
+    print(f"executed={summary.executed} skipped_existing={summary.skipped_existing} "
+          f"failed={summary.failed}")
+    return 0
+
+
+def _cmd_report(a, paths, cfg) -> int:
+    runs = compact_results(paths)
+    for f in write_leaderboards(runs, paths.reports / "leaderboards"):
+        print(f)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="hids")
+    p.add_argument("--root", type=Path, default=None)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    d = sub.add_parser("data").add_subparsers(dest="action", required=True)
+    d.add_parser("verify").set_defaults(fn=_cmd_data_verify)
+    i = sub.add_parser("ingest")
+    i.add_argument("source", choices=["adfa", "lidds", "local"])
+    i.set_defaults(fn=_cmd_ingest)
+    s = sub.add_parser("split")
+    s.add_argument("--experiment", required=True, choices=EXPERIMENTS)
+    s.set_defaults(fn=_cmd_split)
+    w = sub.add_parser("window")
+    w.add_argument("--experiment", required=True, choices=EXPERIMENTS)
+    w.add_argument("--window-sizes")
+    w.set_defaults(fn=_cmd_window)
+    b = sub.add_parser("bench")
+    b.add_argument("action", choices=["plan", "run", "status"])
+    b.add_argument("--experiment", required=True, choices=EXPERIMENTS)
+    b.add_argument("--models")
+    b.add_argument("--feature-sets")
+    b.add_argument("--window-sizes")
+    b.add_argument("--allow-dirty", action="store_true")
+    b.set_defaults(fn=_cmd_bench)
+    sub.add_parser("report").set_defaults(fn=_cmd_report)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    a = build_parser().parse_args(argv)
+    paths = Paths(a.root if a.root is not None else Path.cwd())
+    try:
+        return a.fn(a, paths, load_config())
+    except SystemExit:
+        raise
+    except Exception as e:
+        print(f"error: {type(e).__name__}: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
