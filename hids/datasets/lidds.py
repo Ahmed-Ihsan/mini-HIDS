@@ -9,6 +9,7 @@ import ast
 import json
 import re
 import zipfile
+import zlib
 from collections.abc import Iterator
 from pathlib import Path
 from typing import NamedTuple
@@ -100,18 +101,32 @@ def iter_lidds(root: Path, drop: frozenset[str]) -> Iterator[TraceData]:
             source_file="lidds/" + path.relative_to(root).as_posix(),
             native_split=split, kind="normal",
         )
-        with zipfile.ZipFile(path) as z:
-            names = z.namelist()
-            sc = next((n for n in names if n.endswith(".sc")), None)
-            js = next((n for n in names if n.endswith(".json")), None)
-            missing = [f"{sid}.sc"] if sc is None else []
-            missing += [f"{sid}.json"] if js is None else []
-            if missing:
-                stats.error = f"missing_member: {missing[0]}"
-                yield TraceData(None, trace, stats)
-                continue
-            sc_text = z.read(sc).decode("utf-8", errors="replace")
-            meta = read_metadata(z.read(js).decode("utf-8", errors="replace"))
+        try:
+            with zipfile.ZipFile(path) as z:
+                names = z.namelist()
+                sc = next((n for n in names if n.endswith(".sc")), None)
+                js = next((n for n in names if n.endswith(".json")), None)
+                missing = [f"{sid}.sc"] if sc is None else []
+                missing += [f"{sid}.json"] if js is None else []
+                if missing:
+                    stats.error = f"missing_member: {missing[0]}"
+                    yield TraceData(None, trace, stats)
+                    continue
+                sc_text = z.read(sc).decode("utf-8", errors="replace")
+                meta_raw = z.read(js).decode("utf-8", errors="replace")
+        except (zipfile.BadZipFile, OSError, EOFError, zlib.error) as e:
+            stats.error = f"bad_zip: {e}"
+            yield TraceData(None, trace, stats)
+            continue
+        try:
+            meta = read_metadata(meta_raw)
+            if not isinstance(meta, dict):
+                raise ValueError("metadata is not an object")
+            start = exploit_start_ns(meta)
+        except (ValueError, SyntaxError, TypeError, KeyError, MemoryError, RecursionError) as e:
+            stats.error = f"bad_metadata: {e}"
+            yield TraceData(None, trace, stats)
+            continue
 
         rows = []
         for line in sc_text.splitlines():
@@ -125,7 +140,6 @@ def iter_lidds(root: Path, drop: frozenset[str]) -> Iterator[TraceData]:
         stats.raw_events = len(rows)
 
         is_attack = bool(meta.get("exploit"))
-        start = exploit_start_ns(meta)
         trace["kind"] = "attack" if is_attack else "normal"
         trace["group"] = scenario if is_attack else None
         trace["exploit_start_ts"] = start
@@ -136,6 +150,7 @@ def iter_lidds(root: Path, drop: frozenset[str]) -> Iterator[TraceData]:
         )
         df, stats.non_syscall_dropped = filter_non_syscall(raw, drop)
         df, ms = merge_entry_exit(df)
+        df = df.sort("timestamp", maintain_order=True)
         stats.merged_pairs, stats.unmatched_entries, stats.unmatched_exits = (
             ms.merged_pairs, ms.unmatched_entries, ms.unmatched_exits,
         )

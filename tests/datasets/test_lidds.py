@@ -112,3 +112,46 @@ def test_verify_lidds(tmp_path):
 
 def test_verify_lidds_missing(tmp_path):
     assert not verify_lidds(tmp_path).ok
+
+
+def test_out_of_order_lines_sorted_by_timestamp(tmp_path):
+    lines = [f"{T0 + t} 0 1 a 1 read > fd=1" for t in (300, 100, 200)]
+    make_recording(tmp_path / "S1/test/normal_and_attack", "a1", lines,
+        {"exploit": True, "time": {"exploit": [{"absolute": T0 + 150}]}})
+    td = next(iter_lidds(tmp_path, frozenset()))
+    assert td.events["event_idx"].to_list() == [0, 1, 2]
+    assert td.events["timestamp"].to_list() == [T0 + 100, T0 + 200, T0 + 300]
+    assert td.events["label"].to_list() == [0, 1, 1]
+    assert td.trace["exploit_start_idx"] == 1 and td.trace["start_ts"] == T0 + 100
+    assert td.trace["duration_s"] >= 0
+
+
+def _bad_then_good(tmp_path, prefix):
+    make_recording(tmp_path / "S1/training", "r2", ["1 0 1 a 1 read > fd=1"], NORMAL)
+    tds = list(iter_lidds(tmp_path, frozenset()))
+    assert [t.trace["session_id"] for t in tds] == ["r1", "r2"]
+    assert tds[0].events is None and tds[0].stats.error.startswith(prefix)
+    assert tds[1].events is not None and tds[1].stats.error is None
+
+
+def test_corrupt_zip_recorded_and_continues(tmp_path):
+    d = tmp_path / "S1/training"
+    d.mkdir(parents=True)
+    (d / "r1.zip").write_bytes(b"not a zip at all")
+    _bad_then_good(tmp_path, "bad_zip:")
+
+
+def test_corrupt_metadata_recorded_and_continues(tmp_path):
+    make_recording(tmp_path / "S1/training", "r1", ["1 0 1 a 1 read > fd=1"], NORMAL)
+    import zipfile
+    p = tmp_path / "S1/training/r1.zip"
+    with zipfile.ZipFile(p, "w") as z:
+        z.writestr("r1.sc", "1 0 1 a 1 read > fd=1\n")
+        z.writestr("r1.json", "{not valid")
+    _bad_then_good(tmp_path, "bad_metadata:")
+
+
+def test_non_numeric_absolute_recorded_and_continues(tmp_path):
+    make_recording(tmp_path / "S1/training", "r1", ["1 0 1 a 1 read > fd=1"],
+        {"exploit": True, "time": {"exploit": [{"absolute": "abc"}]}})
+    _bad_then_good(tmp_path, "bad_metadata:")
