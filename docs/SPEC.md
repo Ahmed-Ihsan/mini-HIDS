@@ -231,7 +231,7 @@ Score: `predict_proba[:,1]`, else `decision_function`.
 | Family | Models | Inputs | Notes |
 |---|---|---|---|
 | Proximity (10) | KNN (largest), AvgKNN, MedKNN, LOF, COF, CBLOF, SOD, ABOD (fast), LUNAR, INNE | F1, F5 (+ F2/F3 via dense where allowed) | COF, SOD, ABOD `slow` |
-| Probabilistic (9) | ECOD, COPOD, HBOS, KDE, GMM, Sampling, QMCD, MCD, SOS | F1, F5 | MCD `needs_pca`; KDE, SOS `slow` |
+| Probabilistic (9) | ECOD, COPOD, HBOS, KDE, GMM, Sampling, QMCD, MCD, SOS | F1, F5 | MCD `needs_pca`; KDE, SOS `slow`; GMM is `pyod_gmm5` with `n_components=5` — a deliberate exception to library defaults (PyOD default 1) |
 | Linear (4) | PCA, KernelPCA, OCSVM, LMDD | F1, F5 | KernelPCA, OCSVM, LMDD `slow` |
 | Ensembles (6) | IsolationForest, DIF, LODA, FeatureBagging, SUOD, LSCP | F1, F5 | |
 | Deep OD (7) | AutoEncoder, VAE, DeepSVDD, ALAD, AnoGAN, SO-GAAL, MO-GAAL | F1, F5 | GPU; GANs `slow` |

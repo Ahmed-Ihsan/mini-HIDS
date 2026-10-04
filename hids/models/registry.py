@@ -1,4 +1,4 @@
-"""Walking-skeleton model registry (5 models; Plan 2 grows it to 82)."""
+"""Walking-skeleton model registry (6 models; Plan 2 grows it to 82)."""
 from __future__ import annotations
 
 from sklearn.ensemble import RandomForestClassifier
@@ -17,6 +17,11 @@ def _iforest(seed):
 def _ecod(seed):
     from pyod.models.ecod import ECOD
     return ECOD()
+
+
+def _gmm5(seed):
+    from pyod.models.gmm import GMM
+    return GMM(n_components=5, random_state=seed)  # deliberate non-default (library default: 1)
 
 
 def get_registry(cfg: Config) -> dict[str, ModelSpec]:
@@ -40,6 +45,10 @@ def get_registry(cfg: Config) -> dict[str, ModelSpec]:
         ModelSpec(name="pyod_ecod", family="probabilistic", paradigm="unsupervised",
                   inputs=frozenset({"F1", "F5"}), needs_scaling=False,
                   supports_class_weight=False, cost="fast", factory=_ecod,
+                  **{**tab, "dense_only": True}),
+        ModelSpec(name="pyod_gmm5", family="probabilistic", paradigm="unsupervised",
+                  inputs=frozenset({"F1", "F5"}), needs_scaling=False,
+                  supports_class_weight=False, cost="fast", factory=_gmm5,
                   **{**tab, "dense_only": True}),
         ModelSpec(name="seq_stide", family="hids_sequence", paradigm="unsupervised",
                   modality="sequence", inputs=frozenset({"F4"}), dense_only=False,

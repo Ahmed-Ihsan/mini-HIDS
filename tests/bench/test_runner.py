@@ -113,7 +113,8 @@ def test_execute_run_exception_is_failed(tiny_ctx, monkeypatch):
 
 
 def _five(ctx):
-    return plan_runs("E2", ["adfa"], REGISTRY, ["F1", "F4"], [100], 42)
+    runs = plan_runs("E2", ["adfa"], REGISTRY, ["F1", "F4"], [100], 42)
+    return [r for r in runs if r.model != "pyod_gmm5"]
 
 
 def test_exception_becomes_failed_and_batch_continues(tiny_ctx):

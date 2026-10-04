@@ -58,7 +58,8 @@ def test_plan_filters_by_inputs():
     runs = plan_runs("E2", ["adfa"], REGISTRY, ["F1", "F4"], [100], 42)
     assert {(r.model, r.feature_set) for r in runs} == {
         ("sk_logreg_l2", "F1"), ("sk_random_forest", "F1"),
-        ("pyod_iforest", "F1"), ("pyod_ecod", "F1"), ("seq_stide", "F4")}
+        ("pyod_iforest", "F1"), ("pyod_ecod", "F1"), ("pyod_gmm5", "F1"),
+        ("seq_stide", "F4")}
     assert all(r.experiment == "E2" and r.seed == 42 and r.window_size == 100 for r in runs)
 
 

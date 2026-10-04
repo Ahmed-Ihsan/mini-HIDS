@@ -7,7 +7,8 @@ from hids.models.spec import make_detector
 
 
 def test_registry_plan1_models():
-    assert list(REGISTRY) == ["sk_logreg_l2", "sk_random_forest", "pyod_iforest", "pyod_ecod", "seq_stide"]
+    assert list(REGISTRY) == ["sk_logreg_l2", "sk_random_forest", "pyod_iforest", "pyod_ecod",
+                              "pyod_gmm5", "seq_stide"]
 
 
 def test_spec_fields():
@@ -19,6 +20,15 @@ def test_spec_fields():
     assert REGISTRY["sk_random_forest"].cost == "medium"
     assert REGISTRY["pyod_ecod"].dense_only and REGISTRY["pyod_ecod"].inputs == frozenset({"F1", "F5"})
     assert REGISTRY["seq_stide"].inputs == frozenset({"F4"})
+
+
+def test_gmm5_spec_and_components():
+    s = REGISTRY["pyod_gmm5"]
+    assert (s.family, s.paradigm, s.modality) == ("probabilistic", "unsupervised", "tabular")
+    assert s.inputs == frozenset({"F1", "F5"}) and s.dense_only and not s.needs_scaling
+    det, p = make_detector(s, 7)
+    assert isinstance(det, PyODDetector) and p == "none"
+    assert det.estimator.n_components == 5 and det.estimator.random_state == 7
 
 
 def test_adapters_and_preprocessing():
