@@ -9,6 +9,7 @@ from sklearn.preprocessing import MaxAbsScaler
 from hids.config import load_config
 from hids.models.adapters import PyODDetector, SklearnSupervised
 from hids.models.catalog_supervised import supervised_specs
+from hids.models.catalog_unsupervised import unsupervised_specs
 from hids.models.registry import REGISTRY
 from hids.models.spec import make_detector
 
@@ -25,9 +26,20 @@ SUP_TAB = [
     "sk_mlp_small", "sk_mlp_large",
 ]
 
+UNSUP_TAB = [
+    "pyod_knn", "pyod_avgknn", "pyod_medknn", "pyod_lof", "pyod_cblof", "pyod_lunar",
+    "pyod_inne", "pyod_cof", "pyod_sod", "pyod_abod",
+    "pyod_ecod", "pyod_copod", "pyod_hbos", "pyod_gmm5", "pyod_qmcd",
+    "pyod_sampling", "pyod_mcd", "pyod_kde", "pyod_sos",
+    "pyod_pca", "pyod_kpca", "pyod_ocsvm", "pyod_lmdd",
+    "pyod_iforest", "pyod_loda", "pyod_feature_bagging", "pyod_suod", "pyod_lscp", "pyod_dif",
+    "pyod_autoencoder", "pyod_vae", "pyod_deepsvdd", "pyod_alad",
+    "pyod_anogan", "pyod_so_gaal", "pyod_mo_gaal",
+]
+
 
 def test_registry_full_order():
-    assert list(REGISTRY) == SUP_TAB + ["pyod_iforest", "pyod_ecod", "pyod_gmm5", "seq_stide"]
+    assert list(REGISTRY) == SUP_TAB + UNSUP_TAB + ["seq_stide"]
 
 
 def test_supervised_tabular_catalog():
@@ -45,6 +57,57 @@ def test_supervised_tabular_catalog():
                                                               "sk_nusvc", "sk_gaussian_process"}
     assert by["sk_gaussian_process"].train_cap == 5000 and by["sk_knn5"].train_cap == 20000
     assert by["sk_qda"].needs_pca and not by["sk_multinomial_nb"].needs_scaling
+
+
+UNSUP_GPU = {"pyod_dif", "pyod_autoencoder", "pyod_vae", "pyod_deepsvdd", "pyod_alad",
+             "pyod_anogan", "pyod_so_gaal", "pyod_mo_gaal"}
+UNSUP_SLOW = {"pyod_cof", "pyod_sod", "pyod_abod", "pyod_kde", "pyod_sos", "pyod_kpca",
+              "pyod_ocsvm", "pyod_lmdd", "pyod_anogan", "pyod_so_gaal", "pyod_mo_gaal"}
+UNSUP_PROXIMITY = {"pyod_knn", "pyod_avgknn", "pyod_medknn", "pyod_lof", "pyod_cblof",
+                   "pyod_lunar", "pyod_inne", "pyod_cof", "pyod_sod", "pyod_abod"}
+
+
+def test_unsupervised_tabular_catalog():
+    specs = unsupervised_specs(load_config())
+    assert [s.name for s in specs] == UNSUP_TAB
+    assert Counter(s.family for s in specs) == {"proximity": 10, "probabilistic": 9,
+                                                "linear": 4, "ensemble_od": 6, "deep_od": 7}
+    assert all(s.paradigm == "unsupervised" and s.modality == "tabular" for s in specs)
+    assert all(s.dense_only for s in specs)
+    assert all(not s.supports_class_weight for s in specs)
+    by = {s.name: s for s in specs}
+    assert {n for n, s in by.items() if s.inputs == frozenset({"F1", "F2", "F3", "F5"})} \
+        == UNSUP_PROXIMITY
+    assert {s.name for s in specs if s.device == "gpu"} == UNSUP_GPU
+    assert {n for n, s in by.items() if s.cost == "slow"} == UNSUP_SLOW
+    assert all(by[n].train_cap == 20000 for n in UNSUP_SLOW)
+    assert all(s.train_cap is None for n, s in by.items() if n not in UNSUP_SLOW)
+    assert by["pyod_mcd"].needs_pca and not by["pyod_pca"].needs_scaling
+    assert by["pyod_knn"].needs_scaling and by["pyod_ocsvm"].needs_scaling
+
+
+@pytest.mark.parametrize("name", [n for n in UNSUP_TAB if REGISTRY[n].device == "cpu"])
+def test_unsupervised_cpu_contract(name):
+    spec = REGISTRY[name]
+    X = np.random.default_rng(0).random((60, 8))
+    det, _ = make_detector(spec, 42)
+    det.fit(X)
+    s = det.score(X)
+    assert s.shape == (60,) and s.dtype == np.float64 and np.isfinite(s).all()
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("name", [n for n in UNSUP_TAB if REGISTRY[n].device == "gpu"])
+def test_unsupervised_gpu_contract(name):
+    import torch
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA not available")
+    spec = REGISTRY[name]
+    X = np.random.default_rng(0).random((60, 8))
+    det, _ = make_detector(spec, 42, batch_size=16)
+    det.fit(X)
+    s = det.score(X)
+    assert s.shape == (60,) and s.dtype == np.float64 and np.isfinite(s).all()
 
 
 def _with_nusvc_xfail(names):
@@ -156,3 +219,9 @@ def test_contract_fit_score_finite(name):
     det.fit(X, y if spec.paradigm == "supervised" else None)
     s = det.score(X); assert s.shape == (60,) and np.isfinite(s).all()
     assert s.dtype == np.float64
+
+
+def test_deepsvdd_batch_size_known_before_fit():
+    from hids.models.catalog_unsupervised import _deepsvdd
+    assert _deepsvdd(0).batch_size == 32  # PyOD default, readable before fit
+    assert _deepsvdd(0, 8).batch_size == 8

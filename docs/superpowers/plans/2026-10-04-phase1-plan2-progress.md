@@ -10,8 +10,8 @@ Branch: `feat/phase1-plan2` (from `master` @ `1f5177f`).
 | 3 Cap / dense / sparse prep | committed | see log |
 | 4 Feature cache | committed | see log |
 | 5 Supervised catalog (34) | committed | see log |
-| 6 Unsupervised catalog (36) | at-implementer | |
-| 7 t-STIDE / Markov / HMM | queued | |
+| 6 Unsupervised catalog (36) | committed | see log |
+| 7 t-STIDE / Markov / HMM | at-implementer | |
 | 8 Deep sequence + registry 82 | queued | |
 | 9 execute_run v2 + plan | queued | |
 | 10 TTD / bootstrap / ties | queued | |
@@ -27,6 +27,7 @@ Branch: `feat/phase1-plan2` (from `master` @ `1f5177f`).
 - **Task 3** — `apply_train_cap`, `densify` in `hids/bench/prep.py`; `make_detector(spec, seed, sparse, batch_size)`; config `slow_train_cap`, `gp_train_cap`. Scaler stays gated on `needs_scaling` (sparse only changes the scaler type) — matches SPEC §7.2. 215 passed.
 - **Task 4** — `CacheKey`, `FeatureCache` (flock per key, tmp dir + `os.replace`, npy/npz, `clean_tmp`, `prune`). First run aborted when the session ended (tests only); resumed same OpenCode session. Spawn-process tests cover single build under contention and a SIGKILLed lock holder. 224 passed.
 - **Task 5** — `catalog_supervised.py` (34 specs per plan table, lazy boosting imports, CatBoost `allow_writing_files=False`). Orchestrator fix: OpenCode had widened the e2e smoke test to the whole registry and tolerated `failed`; restored SPEC §12.8 — smoke runs a fixed 5-model subset (`SMOKE_MODELS`) and requires all `ok` (suite 54 s → 26 s). 290 passed, 2 xfailed.
+- **Task 6** — `catalog_unsupervised.py` (36 PyOD specs), deps `combo`, `suod`, `tqdm`; ADR-0012 wording. All 36 pass the contract with library defaults (GPU ones ran on the RTX 4060). Orchestrator fix: DeepSVDD wrapper now exposes its effective `batch_size` (PyOD default 32) before `fit`, so the GPU OOM retry can halve it. 361 passed, 2 xfailed; suite now ~92 s because GPU contract tests run.
 
 ## Needs your eyes
 
@@ -34,3 +35,4 @@ Branch: `feat/phase1-plan2` (from `master` @ `1f5177f`).
 - Task 4: `prune` also removes entries with a missing/corrupt `meta.json` (treated as stale). Kept.
 - Task 5: `sk_nusvc` fails with library defaults on the tiny contract data (`specified nu is infeasible`) — xfail(strict) in the contract test; on real data it either fits or is recorded as `failed`. Not tuned (ADR-0008).
 - Task 5: `n_jobs=1` on LogisticRegression triggers a sklearn 1.9 FutureWarning (param deprecated, no effect); `penalty="l1"` likewise deprecated in favour of `l1_ratio`. Both still work; revisit at the next sklearn upgrade.
+- Task 6: SO_GAAL / MO_GAAL are registry `gpu` but their constructors take neither `device` nor `batch_size` — they use PyOD's own device choice and cannot get the half-batch OOM retry. ALAD/AnoGAN accept no `random_state` (seeded only via global torch seeding in the worker).

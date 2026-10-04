@@ -129,7 +129,7 @@ Related: [PRD.md](PRD.md) · [HLD.md](HLD.md) · [SPEC.md](SPEC.md)
 
 - **Status:** Accepted
 - **Context:** The system Python is 3.13 (Anaconda). Some dependencies (CUDA PyTorch, CatBoost, hmmlearn, PyOD deep models) have the most reliable wheels on 3.12.
-- **Decision:** A project-local virtual environment managed by `uv`, pinned to Python 3.12, with a lockfile. Core libraries: polars + pyarrow (events/windows), numpy/scipy, scikit-learn, PyOD 2.x, XGBoost, LightGBM, CatBoost, hmmlearn, PyTorch (CUDA). 3.13 may be adopted once all wheels are verified.
+- **Decision:** A project-local virtual environment managed by `uv`, pinned to Python 3.12, with a lockfile. Core libraries: polars + pyarrow (events/windows), numpy/scipy, scikit-learn, PyOD ≥ 2 (3.6 locked), XGBoost, LightGBM, CatBoost, hmmlearn, PyTorch (CUDA). 3.13 may be adopted once all wheels are verified.
 - **Alternatives:** Anaconda base env (unpinned, shared with other work); conda env (heavier, slower resolves).
 - **Consequences:** Reproducible installs via `uv.lock`; library versions recorded per run.
 
