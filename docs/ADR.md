@@ -7,7 +7,7 @@ Related: [PRD.md](PRD.md) · [HLD.md](HLD.md) · [SPEC.md](SPEC.md)
 |---|---|---|
 | 0001 | Offline benchmark first, live detection later | Accepted |
 | 0002 | Attack labels from public datasets, mixed with local normal data | Accepted |
-| 0003 | sysdig `modern_bpf` in a Podman container for local capture | Accepted (pending probe test) |
+| 0003 | sysdig `modern_bpf` in a Podman container for local capture | Accepted |
 | 0004 | Canonical event-level table in Parquet | Accepted |
 | 0005 | Syscalls identified by name; entry/exit merged | Accepted |
 | 0006 | Group split before windowing; attack recordings carved by recording | Accepted |
@@ -41,7 +41,7 @@ Related: [PRD.md](PRD.md) · [HLD.md](HLD.md) · [SPEC.md](SPEC.md)
 
 ## ADR-0003 — sysdig `modern_bpf` in a Podman container for local capture
 
-- **Status:** Accepted, conditional on the probe test (FR-1)
+- **Status:** Accepted. Probe test (FR-1) passed 2026-10-04 on kernel 7.2.6-200.fc44: `sysdig/sysdig:0.41.4` (`sha256:4117fc04878dcb474573b8e19ff111d4c818065f4738ec2f1f5671250e5c3490`), 10 s captures yielded ~19k–72k entry events/s depending on desktop activity. The image entrypoint's kernel-module dkms build fails on this kernel; irrelevant for `modern_bpf`, and the scripts bypass it with `--entrypoint sysdig`.
 - **Context:** LID-DS 2021 was recorded with sysdig. Capturing local data with the same tool gives the same event model and field semantics, reducing source-specific artifacts. auditd is already running but logging all syscalls on a desktop is heavy and its format differs. strace distorts behavior (10–100× slowdown).
 - **Decision:**
   - Run sysdig with the CO-RE `modern_bpf` driver in a privileged Podman container named `hids-sysdig`; nothing is installed on the host.

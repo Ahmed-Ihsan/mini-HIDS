@@ -38,16 +38,19 @@ fail() {
 podman pull "$IMAGE"
 echo "image_digest=$(podman image inspect --format '{{.Digest}}' "$IMAGE")"
 
+# --entrypoint sysdig skips the image's scap-driver-loader, which tries (and
+# fails) to dkms-build the kernel-module driver; modern_bpf needs no module,
+# and the loader's stdout would otherwise be counted as events below.
 capture_rc=0
-podman run --rm --name "$CONTAINER" --privileged --pid=host \
+podman run --rm --name "$CONTAINER" --privileged --pid=host --entrypoint sysdig \
   -v /proc:/host/proc:ro -v /dev:/host/dev -v "$OUT":/out:Z \
-  "$IMAGE" sysdig --modern-bpf -s 1 -M "$DURATION" -w /out/probe.scap \
+  "$IMAGE" --modern-bpf -s 1 -M "$DURATION" -w /out/probe.scap \
   2>"$OUT/stderr.txt" || capture_rc=$?
 [[ $capture_rc -eq 0 ]] || fail "capture exited with status $capture_rc"
 
 count_rc=0
-count=$(podman run --rm -v "$OUT":/out:Z "$IMAGE" \
-  sysdig -r /out/probe.scap "evt.dir=>" 2>>"$OUT/stderr.txt" | wc -l) || count_rc=$?
+count=$(podman run --rm --entrypoint sysdig -v "$OUT":/out:Z "$IMAGE" \
+  -r /out/probe.scap "evt.dir=>" 2>>"$OUT/stderr.txt" | wc -l) || count_rc=$?
 [[ $count_rc -eq 0 ]] || fail "reading capture failed (status $count_rc)"
 
 echo "events=$count"
