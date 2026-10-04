@@ -1,0 +1,25 @@
+# Plan 2 progress (OpenCode delegation)
+
+Implementer: OpenCode `zai-coding-plan/glm-5.3-flash`. Orchestrator reviews, re-runs gates, commits.
+Branch: `feat/phase1-plan2` (from `master` @ `1f5177f`).
+
+| Task | Status | Commit |
+|---|---|---|
+| 1 Persistent per-dataset stores | at-implementer | |
+| 2 F2/F3/F5 | queued | |
+| 3 Cap / dense / sparse prep | queued | |
+| 4 Feature cache | queued | |
+| 5 Supervised catalog (34) | queued | |
+| 6 Unsupervised catalog (36) | queued | |
+| 7 t-STIDE / Markov / HMM | queued | |
+| 8 Deep sequence + registry 82 | queued | |
+| 9 execute_run v2 + plan | queued | |
+| 10 TTD / bootstrap / ties | queued | |
+| 11 Scheduler | queued | |
+| 12 CLI | queued | |
+| 13 E2 full grid (M2a) | queued | |
+| 14 LID-DS + E1 (M2b) | queued — needs LID-DS download | |
+
+## Review notes
+
+## Needs your eyes
