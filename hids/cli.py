@@ -16,10 +16,10 @@ from hids.datasets.adfa import verify_adfa
 from hids.datasets.common import read_events
 from hids.datasets.ingest import IngestFailed, ingest_source
 from hids.datasets.lidds import verify_lidds
-from hids.features.store import build_store
+from hids.features.store import build_store, load_store, save_store
 from hids.features.windows import cap_windows, load_windows, make_windows, save_windows
 from hids.lineage import (splits_file, splits_lineage_file, splits_stale, stale_windows,
-                          windows_file, windows_lineage_file)
+                          store_dir, windows_file, windows_lineage_file)
 from hids.models.registry import REGISTRY
 from hids.paths import Paths
 from hids.report.leaderboard import write_leaderboards
@@ -75,11 +75,19 @@ def _cmd_window(a, paths, cfg) -> int:
               file=sys.stderr)
         return 1
     splits = load_splits(paths, a.experiment)
-    store = build_store(read_events(paths), splits["trace_id"].to_list())
-    for w in _csv(a.window_sizes, int) or cfg.window_sizes:
-        df = cap_windows(make_windows(store, splits, w, cfg),
-                         cfg.max_windows_per_session, cfg.seed)
-        save_windows(paths, a.experiment, w, df)
+    sizes = _csv(a.window_sizes, int) or cfg.window_sizes
+    events = read_events(paths)
+    store_hashes: dict[str, str] = {}
+    parts: dict[int, list[pl.DataFrame]] = {w: [] for w in sizes}
+    for dataset in sorted(splits["dataset"].unique().to_list()):
+        trace_ids = splits.filter(pl.col("dataset") == dataset)["trace_id"].to_list()
+        store = build_store(events, trace_ids)
+        store_hashes[dataset] = save_store(store, store_dir(paths, a.experiment, dataset))
+        for w in sizes:
+            parts[w].append(make_windows(store, splits, w, cfg))
+    for w in sizes:
+        df = cap_windows(pl.concat(parts[w]), cfg.max_windows_per_session, cfg.seed)
+        save_windows(paths, a.experiment, w, df, store_hashes)
         print(f"w={w}: {df.height} windows")
     return 0
 
@@ -120,13 +128,14 @@ def _cmd_bench(a, paths, cfg) -> int:
               f"from the current traces and split; rerun `hids split --experiment "
               f"{a.experiment}` / `hids window --experiment {a.experiment}`", file=sys.stderr)
         return 1
-    store = build_store(read_events(paths), splits["trace_id"].to_list())
+    stores = {d: load_store(store_dir(paths, a.experiment, d))
+              for d in sorted(splits["dataset"].unique().to_list())}
     windows = {w: load_windows(paths, a.experiment, w) for w in sizes}
     fingerprint = {w: data_fingerprint([
         splits_file(paths, a.experiment), splits_lineage_file(paths, a.experiment),
         windows_file(paths, a.experiment, w),
         windows_lineage_file(paths, a.experiment, w)]) for w in sizes}
-    ctx = RunContext(paths=paths, cfg=cfg, store=store, windows=windows, registry=REGISTRY,
+    ctx = RunContext(paths=paths, cfg=cfg, stores=stores, windows=windows, registry=REGISTRY,
                      code_version=version, is_dirty=dirty,
                      fingerprint=fingerprint, splits=splits)
     summary = run_batch(runs, ctx)

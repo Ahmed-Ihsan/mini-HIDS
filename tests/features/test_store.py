@@ -1,8 +1,11 @@
+import json
+
 import numpy as np
 import polars as pl
+import pytest
 
 from hids.datasets.common import EVENT_SCHEMA
-from hids.features.store import build_store
+from hids.features.store import build_store, load_store, save_store, window_ts
 
 
 def events(rows):
@@ -40,3 +43,39 @@ def test_trace_meta():
     m = build_store(events(rows), ["A"]).trace_meta["A"]
     assert m == {"source": "lidds", "scenario": "s", "session_id": "A_sess",
                  "attack_type": "exploit", "label_source": "dataset_trace"}
+
+
+def test_store_roundtrip_mmap(tmp_path, small_store):
+    h = save_store(small_store, tmp_path / "s")
+    back = load_store(tmp_path / "s")
+    assert back.codebook == small_store.codebook and back.trace_meta == small_store.trace_meta
+    for k, s in small_store.seqs.items():
+        b = back.seqs[k]
+        assert np.array_equal(b.codes, s.codes) and np.array_equal(b.labels, s.labels)
+        assert np.array_equal(b.event_idx, s.event_idx)
+        assert (b.ts is None) == (s.ts is None)
+        if s.ts is not None:
+            assert np.array_equal(b.ts, s.ts)
+        assert isinstance(b.codes, np.memmap)  # slices of a memmap stay memmaps (no copy)
+    assert h == json.loads((tmp_path / "s/meta.json").read_text())["content_hash"]
+
+
+def test_save_store_replaces_atomically(tmp_path, small_store):
+    h1 = save_store(small_store, tmp_path / "s")
+    h2 = save_store(small_store, tmp_path / "s")  # second save over the existing dir
+    assert h1 == h2 == json.loads((tmp_path / "s/meta.json").read_text())["content_hash"]
+    assert set(load_store(tmp_path / "s").seqs) == set(small_store.seqs)
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_window_ts_slices_and_rejects_missing(small_store):
+    w = pl.DataFrame({"trace_id": ["T1", "T3"], "tid": [1, 1],
+                      "start_pos": [2, 0], "end_pos": [5, 4], "n_events": [3, 4]})
+    ts = window_ts(small_store, w)
+    assert np.array_equal(ts[0], small_store.seqs[("T1", 1)].ts[2:5])
+    assert np.array_equal(ts[1], small_store.seqs[("T3", 1)].ts[0:4])
+    assert np.shares_memory(ts[0], small_store.seqs[("T1", 1)].ts)
+    no_ts = pl.DataFrame({"trace_id": ["T2"], "tid": [-1],
+                          "start_pos": [1], "end_pos": [3], "n_events": [2]})
+    with pytest.raises(ValueError, match="has no timestamps"):
+        window_ts(small_store, no_ts)

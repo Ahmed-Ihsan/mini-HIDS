@@ -10,6 +10,7 @@ import json
 import os
 import time
 import traceback
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -58,7 +59,7 @@ RESULT_SCHEMA.update({k: _B for k in ("degenerate_scores", "class_weight_used", 
 class RunContext:
     paths: Paths
     cfg: Config
-    store: SequenceStore
+    stores: Mapping[str, SequenceStore]  # dataset -> store
     windows: dict[int, pl.DataFrame]
     registry: dict
     code_version: str
@@ -137,8 +138,9 @@ def _execute(spec: RunSpec, ctx: RunContext, started: str) -> tuple[dict, pl.Dat
     test = _select(w, "test", ["normal", "attack"])
 
     Xtr, Xva, Xte, _ = build_features(
-        spec.feature_set, spec.window_size, window_codes(ctx.store, fit),
-        window_codes(ctx.store, val), window_codes(ctx.store, test))
+        spec.feature_set, spec.window_size, window_codes(ctx.stores[spec.dataset], fit),
+        window_codes(ctx.stores[spec.dataset], val),
+        window_codes(ctx.stores[spec.dataset], test))
     det, prep = make_detector(model, spec.seed)
     t0 = time.perf_counter()
     det.fit(Xtr, fit["label"].to_numpy() if supervised else None)

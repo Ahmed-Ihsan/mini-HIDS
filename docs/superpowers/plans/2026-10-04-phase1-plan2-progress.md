@@ -5,8 +5,8 @@ Branch: `feat/phase1-plan2` (from `master` @ `1f5177f`).
 
 | Task | Status | Commit |
 |---|---|---|
-| 1 Persistent per-dataset stores | at-implementer | |
-| 2 F2/F3/F5 | queued | |
+| 1 Persistent per-dataset stores | committed | see log |
+| 2 F2/F3/F5 | at-implementer | |
 | 3 Cap / dense / sparse prep | queued | |
 | 4 Feature cache | queued | |
 | 5 Supervised catalog (34) | queued | |
@@ -22,4 +22,8 @@ Branch: `feat/phase1-plan2` (from `master` @ `1f5177f`).
 
 ## Review notes
 
+- **Task 1** — stores saved as mmap `.npy` + `index.parquet` + `meta.json`; `hids window` per dataset; `bench run` loads stores; `RunContext.store` → `stores` mapping. Verified: diff in scope, 193 passed (re-run by orchestrator).
+
 ## Needs your eyes
+
+- Task 1: store `content_hash` includes the raw bytes of `index.parquet`, so a polars upgrade that changes parquet metadata marks windows stale (forces `hids window` rerun). Harmless; noted only.

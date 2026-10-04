@@ -3,10 +3,11 @@ import polars as pl
 import pytest
 
 from hids.config import load_config
-from hids.features.store import Seq, SequenceStore
+from hids.features.store import Seq, SequenceStore, build_store
 from hids.features.windows import (cap_windows, load_windows, make_windows, save_windows,
                                    window_codes, window_positions)
 from hids.paths import Paths
+from tests.features.test_store import ev, events
 
 CFG = load_config()
 
@@ -145,7 +146,7 @@ def test_window_codes_are_views_and_save_load(tmp_path):
     r0 = w.row(0, named=True)
     exp = st.seqs[(r0["trace_id"], r0["tid"])].codes[r0["start_pos"]:r0["end_pos"]]
     assert np.array_equal(codes[0], exp) and np.shares_memory(codes[0], st.seqs[("T1", 1)].codes)
-    p = save_windows(Paths(tmp_path), "E1", 4, w)
+    p = save_windows(Paths(tmp_path), "E1", 4, w, {})
     assert p == tmp_path / "data/processed/windows/E1/w=4.parquet"
     assert load_windows(Paths(tmp_path), "E1", 4).equals(w)
 
@@ -177,3 +178,30 @@ def test_window_codes_rejects_out_of_bounds_window():
         window_codes(store, bad)
     with pytest.raises(ValueError, match="stale or corrupt"):
         window_codes(store, w.with_columns(n_events=pl.col("n_events") + 1))
+
+
+def test_per_dataset_windowing_matches_all_at_once(tmp_path):
+    rows = []
+    for i in range(9):
+        rows.append(ev("adfa:A1", "adfa", None, i, "read" if i % 2 else "write"))
+        rows.append(ev("lidds:L1", "lidds", 1, i, "open", ts=1_000 + i * 10))
+    for i in range(6):
+        rows.append(ev("adfa:A2", "adfa", None, i, "execve"))  # adfa-only syscall
+        rows.append(ev("lidds:L2", "lidds", 1, i, "mmap", ts=500 + i * 10))
+    lf = events(rows)
+    sp = splits([("adfa:A1", "train", "normal", "adfa"), ("adfa:A2", "val", "normal", "adfa"),
+                 ("lidds:L1", "train", "normal", "lidds/SYN"),
+                 ("lidds:L2", "test", "attack", "lidds/SYN")])
+    ids = sp["trace_id"].to_list()
+    single = make_windows(build_store(lf, ids), sp, 4, CFG)
+    parts = []
+    for d in sorted(sp["dataset"].unique().to_list()):
+        d_ids = sp.filter(pl.col("dataset") == d)["trace_id"].to_list()
+        parts.append(make_windows(build_store(lf, d_ids), sp, 4, CFG))
+    per = pl.concat(parts)
+    assert set(per["dataset"].to_list()) == {"adfa", "lidds/SYN"}
+    assert per.height == single.height
+    keyed = {r["window_id"]: r for r in single.iter_rows(named=True)}
+    assert {r["window_id"] for r in per.iter_rows(named=True)} == set(keyed)
+    for r in per.iter_rows(named=True):
+        assert r == keyed[r["window_id"]]

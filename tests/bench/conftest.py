@@ -42,7 +42,8 @@ def _build(tmp_path, n_normal, n_attack, split_of):
                                         "role": pl.String}, orient="row"
                           ).with_columns(dataset=pl.lit("adfa")).sort("trace_id")
     windows = make_windows(store, splits, 100, cfg)
-    return RunContext(paths=Paths(tmp_path), cfg=cfg, store=store, windows={100: windows},
+    return RunContext(paths=Paths(tmp_path), cfg=cfg, stores={"adfa": store},
+                      windows={100: windows},
                       registry=REGISTRY, code_version="test", is_dirty=False,
                       fingerprint={100: "fp"}, splits=splits)
 

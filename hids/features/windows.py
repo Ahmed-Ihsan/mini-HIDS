@@ -95,13 +95,15 @@ def window_codes(store: SequenceStore, windows: pl.DataFrame) -> list[np.ndarray
     return out
 
 
-def save_windows(paths: Paths, experiment: str, w: int, df: pl.DataFrame) -> Path:
+def save_windows(paths: Paths, experiment: str, w: int, df: pl.DataFrame,
+                 store_hashes: dict[str, str]) -> Path:
     p = windows_file(paths, experiment, w)
     p.parent.mkdir(parents=True, exist_ok=True)
     df.write_parquet(p)
     write_lineage(windows_lineage_file(paths, experiment, w), {
         "traces_hash": sha256_file(paths.traces_file),
-        "splits_hash": sha256_file(splits_file(paths, experiment))})
+        "splits_hash": sha256_file(splits_file(paths, experiment)),
+        "store_hashes": store_hashes})
     return p
 
 

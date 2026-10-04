@@ -1,8 +1,11 @@
+import numpy as np
 import polars as pl
 
 from hids.cli import main
 from hids.config import load_config
 from hids.datasets.ingest import ingest_source
+from hids.features.store import Seq, SequenceStore, load_store, save_store
+from hids.lineage import stale_windows, store_dir
 from hids.paths import Paths
 from tests.fixtures.adfa import make_adfa
 
@@ -83,3 +86,22 @@ def test_bench_run_refuses_windows_from_old_split(tmp_path, monkeypatch, capsys)
     assert main(r + ["split", "--experiment", "E2"]) == 0  # same content, but rewritten ok
     code, _ = _bench(r, "100", capsys)
     assert code == 0  # identical split bytes => lineage still matches
+
+
+def test_stale_when_store_changes(tmp_path, monkeypatch, capsys):
+    r = _adfa_pipeline(tmp_path, monkeypatch)
+    assert main(r + ["window", "--experiment", "E2", "--window-sizes", "100"]) == 0
+    p = Paths(tmp_path)
+    assert not stale_windows(p, "E2", 100)
+    old = load_store(store_dir(p, "E2", "adfa"))
+    seqs = {}
+    for k, s in old.seqs.items():
+        codes = np.array(s.codes)
+        codes[0] = (codes[0] + 1) % len(old.codebook)
+        seqs[k] = Seq(np.array(s.event_idx), codes, np.array(s.labels),
+                      None if s.ts is None else np.array(s.ts))
+    save_store(SequenceStore(old.codebook, seqs, old.trace_meta),
+               store_dir(p, "E2", "adfa"))
+    assert stale_windows(p, "E2", 100)
+    code, out = _bench(r, "100", capsys)
+    assert code == 1 and "hids window" in out.err

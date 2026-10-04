@@ -35,6 +35,10 @@ def windows_lineage_file(paths: Paths, experiment: str, w: int) -> Path:
     return paths.windows / experiment / f"w={w}.lineage.json"
 
 
+def store_dir(paths: Paths, experiment: str, dataset: str) -> Path:
+    return paths.processed / "stores" / experiment / dataset.replace("/", "__")
+
+
 def write_lineage(p: Path, data: dict) -> None:
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(data, sort_keys=True))
@@ -51,8 +55,15 @@ def splits_stale(paths: Paths, experiment: str) -> bool:
 
 
 def stale_windows(paths: Paths, experiment: str, w: int) -> bool:
-    """True when the window file was not derived from the current traces and split file."""
+    """True when the window file was not derived from the current traces, split file and
+    per-dataset stores (store content hashes differ or a store is missing)."""
     lin = read_lineage(windows_lineage_file(paths, experiment, w))
-    return (lin is None
+    if (lin is None
             or lin.get("traces_hash") != sha256_file(paths.traces_file)
-            or lin.get("splits_hash") != sha256_file(splits_file(paths, experiment)))
+            or lin.get("splits_hash") != sha256_file(splits_file(paths, experiment))):
+        return True
+    for dataset, h in (lin.get("store_hashes") or {}).items():
+        meta = read_lineage(store_dir(paths, experiment, dataset) / "meta.json")
+        if meta is None or meta.get("content_hash") != h:
+            return True
+    return False
