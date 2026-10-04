@@ -6,8 +6,8 @@ Branch: `feat/phase1-plan2` (from `master` @ `1f5177f`).
 | Task | Status | Commit |
 |---|---|---|
 | 1 Persistent per-dataset stores | committed | see log |
-| 2 F2/F3/F5 | at-implementer | |
-| 3 Cap / dense / sparse prep | queued | |
+| 2 F2/F3/F5 | committed | see log |
+| 3 Cap / dense / sparse prep | at-implementer | |
 | 4 Feature cache | queued | |
 | 5 Supervised catalog (34) | queued | |
 | 6 Unsupervised catalog (36) | queued | |
@@ -23,6 +23,7 @@ Branch: `feat/phase1-plan2` (from `master` @ `1f5177f`).
 ## Review notes
 
 - **Task 1** — stores saved as mmap `.npy` + `index.parquet` + `meta.json`; `hids window` per dataset; `bench run` loads stores; `RunContext.store` → `stores` mapping. Verified: diff in scope, 193 passed (re-run by orchestrator).
+- **Task 2** — `NgramVectorizer` (F2), `TfidfNgram` (F3), `TimingFeatures` (F5), `FEATURE_INPUT`. Orchestrator fix: `FEATURE_SETS` factories now take `(window_size, top_k)` instead of mutating `top_k` after construction. 204 passed. Runner still feeds codes to every set; switching on `FEATURE_INPUT` lands with the runner rewrite.
 
 ## Needs your eyes
 

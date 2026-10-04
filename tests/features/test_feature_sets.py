@@ -1,12 +1,18 @@
 import numpy as np
 import pytest
+import scipy.sparse as sp
 from sklearn.exceptions import NotFittedError
+from sklearn.feature_extraction.text import TfidfTransformer
 
-from hids.features.build import FEATURE_SETS, build_features
+from hids.features.build import FEATURE_INPUT, FEATURE_SETS, build_features
+from hids.features.ngram import NgramVectorizer, TfidfNgram
 from hids.features.sequence import SequenceEncoder
 from hids.features.tabular import FreqVectorizer
+from hids.features.timing import TimingFeatures
 
 A = [np.array([1, 1, 2], np.int32), np.array([2, 3], np.int32)]
+TR = [np.array([1, 2, 1, 2], np.int32), np.array([1, 2, 3], np.int32),
+      np.array([3, 3, 3], np.int32)]
 
 
 def test_f1_relative_frequency_and_unk():
@@ -45,7 +51,8 @@ def test_f4_truncates_long_windows():
     assert out[2].tolist()[1:] == [0, 0] and out[2, 0] >= 2
 
 
-@pytest.mark.parametrize("cls,args", [(FreqVectorizer, ()), (SequenceEncoder, (4,))])
+@pytest.mark.parametrize("cls,args", [(FreqVectorizer, ()), (SequenceEncoder, (4,)),
+                                      (NgramVectorizer, (2,)), (TfidfNgram, (2,))])
 def test_transform_before_fit_raises(cls, args):
     with pytest.raises(NotFittedError):
         cls(*args).transform(A)
@@ -63,7 +70,7 @@ def test_train_only_fitting(fs):
 @pytest.mark.parametrize("fs", ["F1", "F4"])
 def test_fit_sees_train_only_and_once(fs, monkeypatch):
     calls = []
-    cls = type(FEATURE_SETS[fs](4))
+    cls = type(FEATURE_SETS[fs](4, 2000))
     orig = cls.fit
 
     def spy(self, X, y=None):
@@ -97,3 +104,85 @@ def test_mutating_val_test_leaves_state_unchanged(fs):
         np.testing.assert_array_equal(np.asarray(getattr(fitted, k), dtype=object) if isinstance(v, dict) else getattr(fitted, k),
                                       np.asarray(v, dtype=object) if isinstance(v, dict) else v)
         assert str(getattr(fitted2, k)) == str(v)
+
+
+def test_f2_topk_by_document_frequency():
+    tr = [np.array([1, 2, 1, 2]), np.array([1, 2, 3]), np.array([3, 3, 3])]
+    v = NgramVectorizer(top_k=2).fit(tr)
+    # DF: (1,2)=2 docs, (3,3)=1, (2,1)=1, (2,3)=1, (1,2,1)=1, ... -> top-2 = (1,2) then smallest key among DF=1
+    X = v.transform(tr)
+    assert sp.isspmatrix_csr(X) and X.dtype == np.float32 and X.shape == (3, 2)
+    assert X[0, 0] == 2 and X[0, 1] == 1 and X[1, 0] == 1 and X[2, 0] == 0
+
+
+def test_f2_train_only():
+    train = [x.copy() for x in TR]
+    val = [np.array([3, 3], np.int32)]
+    test = [np.array([2, 3], np.int32)]
+    xtr, _, _, fitted = build_features("F2", 4, train, val, test, top_k=5)
+    vocab0 = fitted.vocab_.copy()
+    xtr0 = xtr.toarray().copy()
+    val[0][:] = 9
+    test[0][:] = 8
+    xtr2, _, _, fitted2 = build_features("F2", 4, train, val, test, top_k=5)
+    np.testing.assert_array_equal(fitted2.vocab_, vocab0)
+    np.testing.assert_array_equal(xtr2.toarray(), xtr0)
+    np.testing.assert_array_equal(xtr.toarray(), xtr0)
+
+
+def test_f3_matches_sklearn_tfidf():
+    t = TfidfNgram(top_k=5).fit(TR)
+    ref = TfidfTransformer(smooth_idf=True, norm="l2").fit_transform(
+        NgramVectorizer(top_k=5).fit(TR).transform(TR))
+    got = t.transform(TR)
+    assert sp.isspmatrix_csr(got) and got.dtype == np.float32
+    np.testing.assert_allclose(got.toarray(), ref.toarray(), rtol=1e-5, atol=1e-7)
+
+
+def test_f3_train_only():
+    train = [x.copy() for x in TR]
+    val = [np.array([3, 3], np.int32)]
+    test = [np.array([1, 2], np.int32)]
+    xtr, _, _, fitted = build_features("F3", 4, train, val, test, top_k=5)
+    idf0 = np.asarray(fitted.idf_).copy()
+    xtr0 = xtr.toarray().copy()
+    val[0][:] = 9
+    test[0][:] = 8
+    xtr2, _, _, fitted2 = build_features("F3", 4, train, val, test, top_k=5)
+    np.testing.assert_array_equal(fitted2.idf_, idf0)
+    np.testing.assert_array_equal(xtr2.toarray(), xtr0)
+    np.testing.assert_array_equal(xtr.toarray(), xtr0)
+
+
+def test_f3_unseen_row_is_zero():
+    t = TfidfNgram(top_k=10).fit([np.array([1, 2, 3, 1, 2, 3])])
+    row = t.transform([np.array([7, 8, 9, 7])]).toarray()
+    assert np.all(row == 0) and np.isfinite(row).all()
+
+
+def test_f5_values():
+    ts = np.array([0, 1_000_000_000, 3_000_000_000], dtype=np.int64)    # gaps 1 s, 2 s
+    f = TimingFeatures().fit([ts]).transform([ts])[0]
+    assert f[0] == pytest.approx(np.log1p(1.5e9)) and f[2] == pytest.approx(np.log1p(1e9))
+    assert f[7] == pytest.approx(2 / 3.0) and f[8] == pytest.approx(3.0)
+
+
+def test_f5_zero_duration_is_finite():
+    f = TimingFeatures().fit([]).transform([np.full(12, 5, np.int64)])
+    assert np.isfinite(f).all() and f[0, 7] == 0.0
+
+
+def test_feature_input_map():
+    assert FEATURE_INPUT == {"F1": "codes", "F2": "codes", "F3": "codes", "F4": "codes",
+                             "F5": "ts"}
+
+
+def test_build_features_passes_top_k():
+    val = [TR[0]]
+    test = [TR[1]]
+    a = build_features("F2", 4, TR, val, test, top_k=2)[0].toarray()
+    b = NgramVectorizer(top_k=2).fit(TR).transform(TR).toarray()
+    np.testing.assert_array_equal(a, b)
+    c = build_features("F3", 4, TR, val, test, top_k=2)[0].toarray()
+    d = TfidfNgram(top_k=2).fit(TR).transform(TR).toarray()
+    np.testing.assert_array_equal(c, d)

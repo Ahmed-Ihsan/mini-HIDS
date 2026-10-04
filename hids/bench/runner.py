@@ -140,7 +140,7 @@ def _execute(spec: RunSpec, ctx: RunContext, started: str) -> tuple[dict, pl.Dat
     Xtr, Xva, Xte, _ = build_features(
         spec.feature_set, spec.window_size, window_codes(ctx.stores[spec.dataset], fit),
         window_codes(ctx.stores[spec.dataset], val),
-        window_codes(ctx.stores[spec.dataset], test))
+        window_codes(ctx.stores[spec.dataset], test), top_k=ctx.cfg.ngram_top_k)
     det, prep = make_detector(model, spec.seed)
     t0 = time.perf_counter()
     det.fit(Xtr, fit["label"].to_numpy() if supervised else None)
