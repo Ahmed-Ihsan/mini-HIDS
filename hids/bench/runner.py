@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from hids.bench.metrics import evaluate_scores
+from hids.bench.metrics import evaluate_scores, recording_rates
 from hids.bench.provenance import RunSpec, lib_versions, run_id
 from hids.bench.thresholds import threshold_f1, threshold_fpr
 from hids.config import Config
@@ -32,8 +32,13 @@ RESULT_KEYS = (
     "feature_set", "window_size", "seed", "status", "error", "degenerate_scores", "attempt",
     "preprocessing", "class_weight_used", "n_train_samples", "n_features", "train_time_s",
     "infer_time_per_window_ms", "pr_auc", "roc_auc", "thr_fpr", "thr_f1", "tpr_at_fpr",
-    "fpr_val_at_fpr", "fpr_test_at_fpr", "precision_at_fpr", "f1_at_fpr", "tpr_at_f1",
-    "fpr_val_at_f1", "fpr_test_at_f1", "precision_at_f1", "f1_at_f1", "code_version",
+    "fpr_val_at_fpr", "fpr_test_at_fpr", "precision_at_fpr", "f1_at_fpr", "tp_at_fpr",
+    "fp_at_fpr", "tn_at_fpr", "fn_at_fpr", "specificity_at_fpr", "accuracy_at_fpr",
+    "balanced_accuracy_at_fpr", "mcc_at_fpr", "detection_rate_at_fpr",
+    "false_alarm_rec_rate_at_fpr", "tpr_at_f1", "fpr_val_at_f1", "fpr_test_at_f1",
+    "precision_at_f1", "f1_at_f1", "tp_at_f1", "fp_at_f1", "tn_at_f1", "fn_at_f1",
+    "specificity_at_f1", "accuracy_at_f1", "balanced_accuracy_at_f1", "mcc_at_f1",
+    "detection_rate_at_f1", "false_alarm_rec_rate_at_f1", "code_version",
     "is_dirty", "data_fingerprint", "lib_versions", "started_at", "finished_at")
 
 _S, _F, _I, _B = pl.String, pl.Float64, pl.Int64, pl.Boolean
@@ -43,7 +48,9 @@ RESULT_SCHEMA.update({k: _S for k in (
     "feature_set", "status", "error", "preprocessing", "code_version", "data_fingerprint",
     "lib_versions", "started_at", "finished_at")})
 RESULT_SCHEMA.update({k: _I for k in ("window_size", "seed", "attempt", "n_train_samples",
-                                      "n_features")})
+                                      "n_features", "tp_at_fpr", "fp_at_fpr", "tn_at_fpr",
+                                      "fn_at_fpr", "tp_at_f1", "fp_at_f1", "tn_at_f1",
+                                      "fn_at_f1")})
 RESULT_SCHEMA.update({k: _B for k in ("degenerate_scores", "class_weight_used", "is_dirty")})
 
 
@@ -153,9 +160,19 @@ def _execute(spec: RunSpec, ctx: RunContext, started: str) -> tuple[dict, pl.Dat
             continue
         m_val = evaluate_scores(s_val, y_val, thr)
         m_test = evaluate_scores(s_test, y_test, thr)
+        rec = recording_rates(s_test, y_test, test["trace_id"], test["role"],
+                              test["source"], thr)
         fields.update({f"tpr_at_{tag}": m_test["tpr"], f"fpr_val_at_{tag}": m_val["fpr"],
                        f"fpr_test_at_{tag}": m_test["fpr"],
-                       f"precision_at_{tag}": m_test["precision"], f"f1_at_{tag}": m_test["f1"]})
+                       f"precision_at_{tag}": m_test["precision"], f"f1_at_{tag}": m_test["f1"],
+                       f"tp_at_{tag}": m_test["tp"], f"fp_at_{tag}": m_test["fp"],
+                       f"tn_at_{tag}": m_test["tn"], f"fn_at_{tag}": m_test["fn"],
+                       f"specificity_at_{tag}": m_test["specificity"],
+                       f"accuracy_at_{tag}": m_test["accuracy"],
+                       f"balanced_accuracy_at_{tag}": m_test["balanced_accuracy"],
+                       f"mcc_at_{tag}": m_test["mcc"],
+                       f"detection_rate_at_{tag}": rec["detection_rate"],
+                       f"false_alarm_rec_rate_at_{tag}": rec["false_alarm_rec_rate"]})
     m = evaluate_scores(s_test, y_test, None)
     row = _row(spec, ctx, "ok", started, degenerate_scores=m["degenerate"],
                preprocessing=prep,
@@ -209,6 +226,15 @@ def run_batch(runs: list[RunSpec], ctx: RunContext, execute=execute_run) -> Batc
 CONFIG_KEY = ["experiment", "dataset", "model", "feature_set", "window_size", "seed"]
 
 
+def _aligned(f: Path) -> pl.DataFrame:
+    """Read a result file in RESULT_KEYS order / RESULT_SCHEMA dtypes, backfilling keys
+    that predate newer metrics with null."""
+    df = pl.read_parquet(f)
+    return df.select([pl.col(k).cast(RESULT_SCHEMA[k]) if k in df.columns
+                      else pl.lit(None, dtype=RESULT_SCHEMA[k]).alias(k)
+                      for k in RESULT_KEYS])
+
+
 def compact_results(paths: Paths) -> pl.DataFrame:
     """Latest row per configuration (by finished_at, ties -> last file in sorted order) goes
     to runs.parquet; superseded rows go to runs_history.parquet."""
@@ -218,7 +244,7 @@ def compact_results(paths: Paths) -> pl.DataFrame:
         atomic_write_parquet(df, paths.results / "runs.parquet")
         atomic_write_parquet(df, paths.results / "runs_history.parquet")
         return df
-    allr = (pl.concat([pl.read_parquet(f).with_columns(_i=pl.lit(i, dtype=pl.Int64))
+    allr = (pl.concat([_aligned(f).with_columns(_i=pl.lit(i, dtype=pl.Int64))
                        for i, f in enumerate(files)])
             .sort("finished_at", "_i").with_row_index("_r")
             .with_columns(_last=pl.col("_r") == pl.col("_r").max().over(CONFIG_KEY)))

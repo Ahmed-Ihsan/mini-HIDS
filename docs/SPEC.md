@@ -279,8 +279,8 @@ Classic HIDS scores:
 | Group | Metrics |
 |---|---|
 | Threshold-free | PR-AUC (primary), ROC-AUC — test windows |
-| Per threshold (τ_fpr, τ_f1) | TPR, precision, F1, FPR_val_actual, FPR_test_actual |
-| Per recording | detection rate (attack trace with ≥ 1 flagged label-1 window); false-alarm recording rate (normal trace with ≥ 1 flagged window). Not computed for local sessions. |
+| Per threshold (τ_fpr, τ_f1) | TPR (= recall), precision, F1, FPR_val_actual, FPR_test_actual, plus test-window confusion metrics: `tp`/`fp`/`tn`/`fn` counts, specificity, accuracy, balanced accuracy, MCC |
+| Per recording | detection rate = attack recordings (`role = "attack"` by `trace_id`) with ≥ 1 flagged label-1 window ÷ all attack recordings; false-alarm recording rate = normal recordings (`role = "normal"`, `source ≠ "local"`) with ≥ 1 flagged window ÷ all such normal recordings; each null when its denominator is 0 |
 | Time to detect | per detected attack recording: first flagged label-1 window's `end_ts − exploit_start` (s) and `end_idx − exploit_start_idx` (syscalls); median and p90. LID-DS only. |
 | False alarms/hour (E3) | on local test sessions: flagged windows merged into one alarm when overlapping or adjacent within the same `(trace_id, tid)`; alarms ÷ session hours from manifest |
 | Cost | `train_time_s`, `infer_time_per_window_ms`, `peak_ram_mb`, `peak_gpu_ram_mb`, `n_train_samples`, `n_features` |

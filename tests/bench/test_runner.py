@@ -28,6 +28,9 @@ def test_execute_run_ok(tiny_ctx):
     assert row["train_time_s"] >= 0 and row["infer_time_per_window_ms"] >= 0
     assert row["started_at"] <= row["finished_at"] and row["started_at"].endswith("+00:00")
     assert isinstance(row["lib_versions"], str)
+    n_test = tiny_ctx.windows[100].filter(pl.col("split") == "test").height
+    assert row["detection_rate_at_f1"] is not None
+    assert (row["tp_at_f1"] + row["fp_at_f1"] + row["tn_at_f1"] + row["fn_at_f1"]) == n_test
 
 
 def test_result_row_has_all_keys_for_every_status(tiny_ctx, tiny_ctx_no_attacks):
@@ -148,6 +151,29 @@ def test_atomic_write_leaves_no_tmp(tmp_path):
     atomic_write_parquet(pl.DataFrame({"a": [1]}), p)
     assert pl.read_parquet(p)["a"].to_list() == [1]
     assert not list(tmp_path.glob("*.tmp"))
+
+
+NEW_METRIC_KEYS = (
+    "tp_at_fpr", "fp_at_fpr", "tn_at_fpr", "fn_at_fpr", "specificity_at_fpr", "accuracy_at_fpr",
+    "balanced_accuracy_at_fpr", "mcc_at_fpr", "detection_rate_at_fpr",
+    "false_alarm_rec_rate_at_fpr", "tp_at_f1", "fp_at_f1", "tn_at_f1", "fn_at_f1",
+    "specificity_at_f1", "accuracy_at_f1", "balanced_accuracy_at_f1", "mcc_at_f1",
+    "detection_rate_at_f1", "false_alarm_rec_rate_at_f1")
+
+
+def test_compact_tolerates_old_runs_without_new_columns(tiny_ctx):
+    runs = _five(tiny_ctx)[:1]
+    run_batch(runs, tiny_ctx)
+    f = next((tiny_ctx.paths.results / "runs").glob("*.parquet"))
+    atomic_write_parquet(pl.read_parquet(f).drop(NEW_METRIC_KEYS), f)  # pre-change result file
+    tiny_ctx.code_version = "test-v2"
+    run_batch(runs, tiny_ctx)
+    df = compact_results(tiny_ctx.paths)
+    assert df.height == 1 and df.columns == list(RESULT_KEYS)
+    assert df["tp_at_f1"].dtype == pl.Int64 and df["mcc_at_f1"].dtype == pl.Float64
+    assert df["tp_at_f1"][0] is not None  # latest row is the new-format run
+    hist = pl.read_parquet(tiny_ctx.paths.results / "runs_history.parquet")
+    assert hist.height == 1 and hist["tp_at_f1"][0] is None  # old row backfilled with null
 
 
 def test_compact_keeps_latest_row_per_config_and_archives_history(tiny_ctx):
