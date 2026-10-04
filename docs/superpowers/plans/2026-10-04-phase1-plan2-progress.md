@@ -7,8 +7,8 @@ Branch: `feat/phase1-plan2` (from `master` @ `1f5177f`).
 |---|---|---|
 | 1 Persistent per-dataset stores | committed | see log |
 | 2 F2/F3/F5 | committed | see log |
-| 3 Cap / dense / sparse prep | at-implementer | |
-| 4 Feature cache | queued | |
+| 3 Cap / dense / sparse prep | committed | see log |
+| 4 Feature cache | at-implementer | |
 | 5 Supervised catalog (34) | queued | |
 | 6 Unsupervised catalog (36) | queued | |
 | 7 t-STIDE / Markov / HMM | queued | |
@@ -24,6 +24,7 @@ Branch: `feat/phase1-plan2` (from `master` @ `1f5177f`).
 
 - **Task 1** — stores saved as mmap `.npy` + `index.parquet` + `meta.json`; `hids window` per dataset; `bench run` loads stores; `RunContext.store` → `stores` mapping. Verified: diff in scope, 193 passed (re-run by orchestrator).
 - **Task 2** — `NgramVectorizer` (F2), `TfidfNgram` (F3), `TimingFeatures` (F5), `FEATURE_INPUT`. Orchestrator fix: `FEATURE_SETS` factories now take `(window_size, top_k)` instead of mutating `top_k` after construction. 204 passed. Runner still feeds codes to every set; switching on `FEATURE_INPUT` lands with the runner rewrite.
+- **Task 3** — `apply_train_cap`, `densify` in `hids/bench/prep.py`; `make_detector(spec, seed, sparse, batch_size)`; config `slow_train_cap`, `gp_train_cap`. Scaler stays gated on `needs_scaling` (sparse only changes the scaler type) — matches SPEC §7.2. 215 passed.
 
 ## Needs your eyes
 

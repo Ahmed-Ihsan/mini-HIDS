@@ -7,7 +7,7 @@ from typing import Callable, Protocol
 import numpy as np
 from sklearn.decomposition import PCA
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import StandardScaler
+from sklearn.preprocessing import MaxAbsScaler, StandardScaler
 
 
 class Detector(Protocol):
@@ -30,7 +30,7 @@ class ModelSpec:
     device: str
     cost: str
     train_cap: int | None
-    factory: Callable[[int], object]
+    factory: Callable[..., object]
 
 
 class _PCA50(PCA):
@@ -48,20 +48,23 @@ class _PCA50(PCA):
         return super().fit_transform(X, y)
 
 
-def make_detector(spec: ModelSpec, seed: int) -> tuple[Detector, str]:
+def make_detector(spec: ModelSpec, seed: int, sparse: bool = False,
+                  batch_size: int | None = None) -> tuple[Detector, str]:
     from hids.models.adapters import PyODDetector, SklearnSupervised
 
-    est = spec.factory(seed)
+    est = spec.factory(seed, batch_size) if spec.device == "gpu" else spec.factory(seed)
     if spec.modality == "sequence":
         return est, "none"  # factory already returns a Detector
     steps = []
+    parts = []
     if spec.needs_scaling:
-        steps.append(("scaler", StandardScaler()))
-    if spec.needs_pca:
+        steps.append(("scaler", MaxAbsScaler() if sparse else StandardScaler()))
+        parts.append("maxabs_scaler" if sparse else "standard_scaler")
+    if spec.needs_pca and not sparse:
         steps.append(("pca", _PCA50(random_state=seed)))
+        parts.append("pca50")
     steps.append(("est", est))
     pipe = Pipeline(steps) if len(steps) > 1 else est
-    parts = (["standard_scaler"] if spec.needs_scaling else []) + (["pca50"] if spec.needs_pca else [])
     prep = "+".join(parts) or "none"
     adapter = SklearnSupervised if spec.paradigm == "supervised" else PyODDetector
     return adapter(pipe), prep

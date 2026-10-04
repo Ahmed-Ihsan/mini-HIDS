@@ -1,5 +1,9 @@
+import dataclasses
+
 import numpy as np
 import pytest
+import scipy.sparse as sp
+from sklearn.preprocessing import MaxAbsScaler
 
 from hids.models.adapters import PyODDetector, SklearnSupervised
 from hids.models.registry import REGISTRY
@@ -36,6 +40,41 @@ def test_adapters_and_preprocessing():
     assert isinstance(d, SklearnSupervised) and p == "standard_scaler"
     d, p = make_detector(REGISTRY["pyod_iforest"], 1)
     assert isinstance(d, PyODDetector) and p == "none"
+
+
+def test_make_detector_sparse_uses_maxabs():
+    det, p = make_detector(REGISTRY["sk_logreg_l2"], 1, sparse=True)
+    assert isinstance(det, SklearnSupervised) and p == "maxabs_scaler"
+    assert isinstance(det.estimator.steps[0][1], MaxAbsScaler)
+    rng = np.random.default_rng(0)
+    X = sp.csr_matrix(rng.random((60, 8)))
+    y = np.r_[np.zeros(50), np.ones(10)]
+    det.fit(X, y)
+    s = det.score(X)
+    assert s.shape == (60,) and np.isfinite(s).all()
+
+
+def test_make_detector_sparse_skips_pca():
+    spec = dataclasses.replace(REGISTRY["sk_logreg_l2"], needs_pca=True)
+    _, p = make_detector(spec, 1, sparse=True)
+    assert p == "maxabs_scaler"
+    _, p = make_detector(spec, 1)
+    assert p == "standard_scaler+pca50"
+
+
+def test_make_detector_gpu_factory_gets_batch_size():
+    calls = []
+
+    def factory(seed, batch_size=None):
+        calls.append((seed, batch_size))
+        return object()
+
+    spec = dataclasses.replace(REGISTRY["sk_logreg_l2"], device="gpu", factory=factory)
+    make_detector(spec, 9, batch_size=128)
+    assert calls == [(9, 128)]
+    calls.clear()
+    make_detector(spec, 9)
+    assert calls == [(9, None)]
 
 
 @pytest.mark.parametrize("name", list(REGISTRY))

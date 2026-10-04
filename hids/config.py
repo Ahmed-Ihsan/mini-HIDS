@@ -29,6 +29,8 @@ class Config:
     dense_limit: int
     stide_k: int
     deeplog_top_g: int
+    slow_train_cap: int
+    gp_train_cap: int
     cpu_workers: int
     slow_workers: int
     mem_floor_gb: int

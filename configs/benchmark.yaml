@@ -14,6 +14,8 @@ ngram_top_k: 2000
 dense_limit: 200000000
 stide_k: 6
 deeplog_top_g: 9
+slow_train_cap: 20000
+gp_train_cap: 5000
 cpu_workers: 16
 slow_workers: 4
 mem_floor_gb: 2
