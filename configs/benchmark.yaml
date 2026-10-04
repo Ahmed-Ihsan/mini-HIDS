@@ -18,6 +18,7 @@ slow_train_cap: 20000
 gp_train_cap: 5000
 tstide_rare_freq: 0.00001
 hmm_states: 16
+deep: {epochs: 10, batch_size: 256, lr: 0.001, embed_dim: 64, hidden: 128}
 cpu_workers: 16
 slow_workers: 4
 mem_floor_gb: 2

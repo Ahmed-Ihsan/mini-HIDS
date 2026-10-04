@@ -38,8 +38,43 @@ UNSUP_TAB = [
 ]
 
 
+SEQ_ORDER = ["dl_cnn1d", "dl_lstm", "dl_gru", "dl_bilstm", "dl_tcn", "dl_transformer",
+             "seq_stide", "seq_tstide", "seq_markov", "seq_hmm", "seq_deeplog",
+             "seq_transformer_nc"]
+SEQ_GPU = ["dl_cnn1d", "dl_lstm", "dl_gru", "dl_bilstm", "dl_tcn", "dl_transformer",
+           "seq_deeplog", "seq_transformer_nc"]
+
+
+def test_registry_is_82():
+    assert len(REGISTRY) == 82
+    c = Counter((s.paradigm, s.modality) for s in REGISTRY.values())
+    assert c == {("supervised", "tabular"): 34, ("supervised", "sequence"): 6,
+                 ("unsupervised", "tabular"): 36, ("unsupervised", "sequence"): 6}
+
+
 def test_registry_full_order():
-    assert list(REGISTRY) == SUP_TAB + UNSUP_TAB + ["seq_stide"]
+    assert list(REGISTRY) == SUP_TAB + SEQ_ORDER[:6] + UNSUP_TAB + SEQ_ORDER[6:]
+
+
+def test_sequence_catalog_specs():
+    from hids.models.catalog_sequence import sequence_specs
+    specs = sequence_specs(load_config())
+    assert [s.name for s in specs] == SEQ_ORDER
+    assert all(s.modality == "sequence" and s.inputs == frozenset({"F4"}) for s in specs)
+    assert all(s.train_cap is None and not s.dense_only and not s.needs_scaling
+               and not s.needs_pca for s in specs)
+    assert all(s.paradigm == "supervised" and s.family == "neural" and s.device == "gpu"
+               and s.cost == "medium" and s.supports_class_weight for s in specs[:6])
+    assert all(s.paradigm == "unsupervised" and s.family == "hids_sequence"
+               and not s.supports_class_weight for s in specs[6:])
+    assert {s.name for s in specs if s.device == "gpu"} == set(SEQ_GPU)
+    by = {s.name: s for s in specs}
+    det = by["dl_lstm"].factory(0)
+    assert det.batch_size == 256 and det.device == "cuda" and det.max_len == 1000
+    det = by["dl_lstm"].factory(0, 16)
+    assert det.batch_size == 16
+    nc = by["seq_deeplog"].factory(0, 16)
+    assert nc.batch_size == 16 and nc.top_g == 9 and nc.device == "cuda"
 
 
 def test_supervised_tabular_catalog():
@@ -210,7 +245,23 @@ def test_make_detector_gpu_factory_gets_batch_size():
     assert calls == [(9, None)]
 
 
-@pytest.mark.parametrize("name", _with_nusvc_xfail(list(REGISTRY)))
+@pytest.mark.gpu
+@pytest.mark.parametrize("name", SEQ_GPU)
+def test_sequence_gpu_contract(name):
+    import torch
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA not available")
+    spec = REGISTRY[name]
+    X = np.random.default_rng(0).integers(2, 12, (60, 20)).astype(np.int32)
+    y = np.r_[np.zeros(50), np.ones(10)]
+    det, _ = make_detector(spec, 42, batch_size=16)
+    det.fit(X, y if spec.paradigm == "supervised" else None)
+    s = det.score(X)
+    assert s.shape == (60,) and s.dtype == np.float64 and np.isfinite(s).all()
+
+
+@pytest.mark.parametrize("name", _with_nusvc_xfail(
+    [n for n in REGISTRY if REGISTRY[n].device == "cpu"]))
 def test_contract_fit_score_finite(name):
     spec = REGISTRY[name]; rng = np.random.default_rng(0)
     X = rng.integers(2, 12, (60, 20)).astype(np.int32) if spec.modality == "sequence" else rng.random((60, 8))

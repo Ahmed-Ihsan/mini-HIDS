@@ -33,6 +33,7 @@ class Config:
     gp_train_cap: int
     tstide_rare_freq: float
     hmm_states: int
+    deep: dict[str, float]
     cpu_workers: int
     slow_workers: int
     mem_floor_gb: int

@@ -12,8 +12,8 @@ Branch: `feat/phase1-plan2` (from `master` @ `1f5177f`).
 | 5 Supervised catalog (34) | committed | see log |
 | 6 Unsupervised catalog (36) | committed | see log |
 | 7 t-STIDE / Markov / HMM | committed | see log |
-| 8 Deep sequence + registry 82 | at-implementer | |
-| 9 execute_run v2 + plan | queued | |
+| 8 Deep sequence + registry 82 | committed | see log |
+| 9 execute_run v2 + plan | at-implementer | |
 | 10 TTD / bootstrap / ties | queued | |
 | 11 Scheduler | queued | |
 | 12 CLI | queued | |
@@ -29,6 +29,7 @@ Branch: `feat/phase1-plan2` (from `master` @ `1f5177f`).
 - **Task 5** — `catalog_supervised.py` (34 specs per plan table, lazy boosting imports, CatBoost `allow_writing_files=False`). Orchestrator fix: OpenCode had widened the e2e smoke test to the whole registry and tolerated `failed`; restored SPEC §12.8 — smoke runs a fixed 5-model subset (`SMOKE_MODELS`) and requires all `ok` (suite 54 s → 26 s). 290 passed, 2 xfailed.
 - **Task 6** — `catalog_unsupervised.py` (36 PyOD specs), deps `combo`, `suod`, `tqdm`; ADR-0012 wording. All 36 pass the contract with library defaults (GPU ones ran on the RTX 4060). Orchestrator fix: DeepSVDD wrapper now exposes its effective `batch_size` (PyOD default 32) before `fit`, so the GPU OOM retry can halve it. 361 passed, 2 xfailed; suite now ~92 s because GPU contract tests run.
 - **Task 7** — `TStide`, `MarkovChain` (vectorised `np.add.at`), `HmmDetector` (emission floor 1e-6) in `sequence_baselines.py`; config `tstide_rare_freq`, `hmm_states`; tests moved to `test_sequence_baselines.py`. Accepted as delivered. 366 passed, 2 xfailed.
+- **Task 8** — `deep.py` (`SeqClassifier` ×6 archs, `NextCallDetector` lstm/transformer), `catalog_sequence.py`, config `deep`, registry = 82 (34+6 / 36+6). Padding invariance tested for all six archs. Orchestrator fixes: tokens kept int32 on the host and cast per batch (halves host memory for W=1000); next-call scoring vectorised (was one GPU sync per window) — verified equal to the loop within 3e-8. 384 passed, 2 xfailed.
 
 ## Needs your eyes
 
@@ -37,3 +38,4 @@ Branch: `feat/phase1-plan2` (from `master` @ `1f5177f`).
 - Task 5: `sk_nusvc` fails with library defaults on the tiny contract data (`specified nu is infeasible`) — xfail(strict) in the contract test; on real data it either fits or is recorded as `failed`. Not tuned (ADR-0008).
 - Task 5: `n_jobs=1` on LogisticRegression triggers a sklearn 1.9 FutureWarning (param deprecated, no effect); `penalty="l1"` likewise deprecated in favour of `l1_ratio`. Both still work; revisit at the next sklearn upgrade.
 - Task 6: SO_GAAL / MO_GAAL are registry `gpu` but their constructors take neither `device` nor `batch_size` — they use PyOD's own device choice and cannot get the half-batch OOM retry. ALAD/AnoGAN accept no `random_state` (seeded only via global torch seeding in the worker).
+- Task 8: TCN adds a 1×1 conv stem (embed_dim → hidden) before the three dilated residual blocks so channel counts match; the plan did not pin this.
