@@ -1,8 +1,11 @@
 import subprocess
 
+import polars as pl
+
 from hids.bench.provenance import (RunSpec, code_version, data_fingerprint, lib_versions,
-                                   plan_runs, run_id)
+                                   plan_runs, run_id, save_plan)
 from hids.models.registry import REGISTRY
+from hids.paths import Paths
 
 S = RunSpec("E2", "adfa", "seq_stide", "F4", 100, 42, "unsupervised", "sequence")
 
@@ -59,6 +62,35 @@ def test_plan_filters_by_inputs():
     expected = {(m.name, fs) for m in REGISTRY.values() for fs in ("F1", "F4") if fs in m.inputs}
     assert {(r.model, r.feature_set) for r in runs} == expected
     assert all(r.experiment == "E2" and r.seed == 42 and r.window_size == 100 for r in runs)
+
+
+def test_f5_dropped_without_timestamps():
+    keep = plan_runs("E2", ["adfa"], REGISTRY, ["F1", "F5"], [100], 42)
+    assert {r.feature_set for r in keep} == {"F1", "F5"}
+    runs = plan_runs("E2", ["adfa"], REGISTRY, ["F1", "F5"], [100], 42, timestamps_ok=False)
+    assert {r.feature_set for r in runs} == {"F1"}
+
+
+def test_plan_order_by_cost():
+    runs = plan_runs("E1", ["lidds/a", "lidds/b"], REGISTRY, ["F1", "F4"], [100, 250], 42)
+    order = {"fast": 0, "medium": 1, "slow": 2}
+    keys = [(order[REGISTRY[r.model].cost], r.experiment, r.window_size) for r in runs]
+    assert keys == sorted(keys)
+
+
+def test_save_plan_writes_run_ids_and_cost(tmp_path):
+    paths = Paths(tmp_path)
+    runs = plan_runs("E2", ["adfa"], REGISTRY, ["F1"], [100], 42)
+    out = save_plan(paths, "E2", runs, REGISTRY, "test", {100: "fp"})
+    assert out == tmp_path / "results" / "plan" / "E2.parquet"
+    assert not list(out.parent.glob("*.tmp"))
+    df = pl.read_parquet(out)
+    assert df.height == len(runs) and df.columns[0] == "run_id"
+    assert {"experiment", "dataset", "model", "feature_set", "window_size", "seed",
+            "paradigm", "modality", "cost", "device"} <= set(df.columns)
+    assert df["run_id"].to_list() == [run_id(r, "test", "fp") for r in runs]
+    assert set(df["cost"]) <= {"fast", "medium", "slow"}
+    assert set(df["device"]) <= {"cpu", "gpu"}
 
 
 def test_data_fingerprint_directory_names_matter(tmp_path):

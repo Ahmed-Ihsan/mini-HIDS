@@ -1,15 +1,19 @@
 import numpy as np
 import polars as pl
+import torch
+from dataclasses import replace
 
 from hids.bench import runner
 from hids.bench.provenance import RunSpec, plan_runs, run_id
 from hids.bench.runner import (RESULT_KEYS, atomic_write_parquet, compact_results, execute_run,
                                run_batch)
 from hids.models.registry import REGISTRY
+from hids.models.spec import ModelSpec
 
 LOGREG = RunSpec("E2", "adfa", "sk_logreg_l2", "F1", 100, 42, "supervised", "tabular")
 STIDE = RunSpec("E2", "adfa", "seq_stide", "F4", 100, 42, "unsupervised", "sequence")
 IFOREST = RunSpec("E2", "adfa", "pyod_iforest", "F1", 100, 42, "unsupervised", "tabular")
+ECOD = RunSpec("E2", "adfa", "pyod_ecod", "F1", 100, 42, "unsupervised", "tabular")
 
 
 def _n_eval(ctx):
@@ -28,6 +32,9 @@ def test_execute_run_ok(tiny_ctx):
     assert row["train_time_s"] >= 0 and row["infer_time_per_window_ms"] >= 0
     assert row["started_at"] <= row["finished_at"] and row["started_at"].endswith("+00:00")
     assert isinstance(row["lib_versions"], str)
+    assert row["train_cap_applied"] is False and row["n_threads"] == 1
+    assert row["batch_size_used"] is None and row["peak_gpu_ram_mb"] is None
+    assert row["peak_ram_mb"] > 0
     n_test = tiny_ctx.windows[100].filter(pl.col("split") == "test").height
     assert row["detection_rate_at_f1"] is not None
     assert (row["tp_at_f1"] + row["fp_at_f1"] + row["tn_at_f1"] + row["fn_at_f1"]) == n_test
@@ -50,7 +57,8 @@ def test_unsupervised_trains_on_normal_only(tiny_ctx, monkeypatch):
         def score(self, X):
             return np.zeros(X.shape[0])
 
-    monkeypatch.setattr(runner, "make_detector", lambda spec, seed: (Spy(), "none"))
+    monkeypatch.setattr(runner, "make_detector",
+                        lambda spec, seed, sparse=False, batch_size=None: (Spy(), "none"))
     row, _ = execute_run(IFOREST, tiny_ctx)
     assert seen["n"] == 24 and seen["y"] is None  # train/normal windows only
     assert row["n_train_samples"] == 24
@@ -69,7 +77,8 @@ def test_supervised_fits_on_train_only_with_labels(tiny_ctx, monkeypatch):
         def score(self, X):
             return np.zeros(X.shape[0])
 
-    monkeypatch.setattr(runner, "make_detector", lambda spec, seed: (Spy(), "none"))
+    monkeypatch.setattr(runner, "make_detector",
+                        lambda spec, seed, sparse=False, batch_size=None: (Spy(), "none"))
     execute_run(LOGREG, tiny_ctx)
     assert seen["n"] == 36 and sorted(set(seen["y"].tolist())) == [0, 1]
     assert int(seen["y"].sum()) == 12
@@ -104,7 +113,7 @@ def test_execute_run_single_class_test_is_ok(tiny_ctx_val_attacks_only):
 
 
 def test_execute_run_exception_is_failed(tiny_ctx, monkeypatch):
-    def boom(spec, seed):
+    def boom(spec, seed, sparse=False, batch_size=None):
         raise RuntimeError("kaput")
     monkeypatch.setattr(runner, "make_detector", boom)
     row, scores = execute_run(STIDE, tiny_ctx)
@@ -200,3 +209,113 @@ def test_compact_keeps_latest_row_per_config_and_archives_history(tiny_ctx):
     for f in out.glob("E2__*.csv"):
         m = pl.read_csv(f)["model"]
         assert m.is_unique().all()
+
+
+def test_cap_applied_and_recorded(tiny_ctx):
+    ctx = tiny_ctx
+    ctx.registry = {**ctx.registry,
+                    "fake_slow": replace(REGISTRY["sk_logreg_l2"], name="fake_slow",
+                                         train_cap=10)}
+    spec = RunSpec("E2", "adfa", "fake_slow", "F1", 100, 42, "supervised", "tabular")
+    row, _ = execute_run(spec, ctx)
+    assert row["status"] == "ok"
+    assert row["n_train_samples"] == 10 and row["train_cap_applied"] is True
+
+
+def test_skipped_memory(tiny_ctx):
+    ctx = tiny_ctx
+    ctx.cfg = replace(ctx.cfg, dense_limit=1)
+    row, scores = execute_run(RunSpec("E2", "adfa", "pyod_knn", "F2", 100, 42,
+                                      "unsupervised", "tabular"), ctx)
+    assert row["status"] == "skipped_memory" and scores is None
+    assert row["n_train_samples"] == 24 and row["n_features"] > 0
+    assert row["train_cap_applied"] is False and row["n_threads"] == 1
+
+
+def test_non_finite_scores_failed(tiny_ctx, monkeypatch):
+    class NanScorer:
+        def fit(self, X, y=None):
+            return self
+
+        def score(self, X):
+            return np.full(X.shape[0], np.nan)
+
+    monkeypatch.setattr(runner, "make_detector",
+                        lambda spec, seed, sparse=False, batch_size=None: (NanScorer(), "none"))
+    row, scores = execute_run(STIDE, tiny_ctx)
+    assert row["status"] == "failed" and row["error"] == "non_finite_scores"
+    assert scores is None and row["n_train_samples"] == 24
+
+
+class _FakeGpu:
+    def __init__(self, seed, batch_size=None):
+        self.batch_size = batch_size or 16
+
+    def fit(self, X, y=None):
+        if self.batch_size > 8:
+            raise torch.cuda.OutOfMemoryError("fake oom at batch > 8")
+        return self
+
+    def score(self, X):
+        return np.full(X.shape[0], 0.5)
+
+
+class _AlwaysOom(_FakeGpu):
+    def fit(self, X, y=None):
+        raise torch.cuda.OutOfMemoryError("always oom")
+
+
+def _gpu_spec(name, detector_cls):
+    return ModelSpec(name=name, family="hids_sequence", paradigm="unsupervised",
+                     modality="sequence", inputs=frozenset({"F4"}), dense_only=False,
+                     needs_scaling=False, needs_pca=False, supports_class_weight=False,
+                     device="gpu", cost="fast", train_cap=None,
+                     factory=lambda seed, batch_size=None: detector_cls(seed, batch_size))
+
+
+def _with_gpu_registry(ctx):
+    ctx.registry = {**ctx.registry, "fake_gpu": _gpu_spec("fake_gpu", _FakeGpu),
+                    "fake_gpu2": _gpu_spec("fake_gpu2", _AlwaysOom)}
+    return ctx
+
+
+def test_gpu_oom_retry_halves_batch(tiny_ctx):
+    spec = RunSpec("E2", "adfa", "fake_gpu", "F4", 100, 42, "unsupervised", "sequence")
+    row, scores = execute_run(spec, _with_gpu_registry(tiny_ctx))
+    assert row["status"] == "ok" and scores is not None
+    assert row["batch_size_used"] == 8 and row["error"] is None
+
+
+def test_gpu_double_oom_is_oom(tiny_ctx):
+    spec = RunSpec("E2", "adfa", "fake_gpu2", "F4", 100, 42, "unsupervised", "sequence")
+    row, scores = execute_run(spec, _with_gpu_registry(tiny_ctx))
+    assert row["status"] == "oom" and scores is None
+    assert "always oom" in row["error"]
+
+
+def test_cache_shared_between_models(tiny_ctx_cached):
+    ctx = tiny_ctx_cached
+    built_flags = []
+    orig = ctx.cache.get_or_build
+
+    def recording(key, build):
+        out = orig(key, build)
+        built_flags.append(out[3])
+        return out
+
+    ctx.cache.get_or_build = recording
+    a, _ = execute_run(IFOREST, ctx)
+    b, _ = execute_run(ECOD, ctx)
+    assert a["status"] == "ok" and b["status"] == "ok"
+    assert built_flags == [True, False]
+    assert len([p for p in ctx.cache.root.iterdir() if p.is_dir()]) == 1
+
+
+def test_batch_size_found_through_pyod_adapter():
+    from hids.bench.runner import _batch_size
+    from hids.models.registry import REGISTRY
+    from hids.models.spec import make_detector
+    det, _ = make_detector(REGISTRY["pyod_deepsvdd"], 0, batch_size=8)
+    assert _batch_size(det) == 8
+    det, _ = make_detector(REGISTRY["sk_logreg_l2"], 0)
+    assert _batch_size(det) is None

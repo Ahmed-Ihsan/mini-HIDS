@@ -46,7 +46,8 @@ def test_smoke_end_to_end(tmp_path, monkeypatch):
     assert time.monotonic() - start < 120
 
 
-VOLATILE = ["train_time_s", "infer_time_per_window_ms", "started_at", "finished_at"]
+VOLATILE = ["train_time_s", "infer_time_per_window_ms", "peak_ram_mb", "started_at",
+            "finished_at"]
 KEYS = ["experiment", "dataset", "model", "feature_set", "window_size"]
 
 

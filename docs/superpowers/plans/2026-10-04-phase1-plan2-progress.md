@@ -13,8 +13,8 @@ Branch: `feat/phase1-plan2` (from `master` @ `1f5177f`).
 | 6 Unsupervised catalog (36) | committed | see log |
 | 7 t-STIDE / Markov / HMM | committed | see log |
 | 8 Deep sequence + registry 82 | committed | see log |
-| 9 execute_run v2 + plan | at-implementer | |
-| 10 TTD / bootstrap / ties | queued | |
+| 9 execute_run v2 + plan | committed | see log |
+| 10 TTD / bootstrap / ties | at-implementer | |
 | 11 Scheduler | queued | |
 | 12 CLI | queued | |
 | 13 E2 full grid (M2a) | queued | |
@@ -30,6 +30,7 @@ Branch: `feat/phase1-plan2` (from `master` @ `1f5177f`).
 - **Task 6** — `catalog_unsupervised.py` (36 PyOD specs), deps `combo`, `suod`, `tqdm`; ADR-0012 wording. All 36 pass the contract with library defaults (GPU ones ran on the RTX 4060). Orchestrator fix: DeepSVDD wrapper now exposes its effective `batch_size` (PyOD default 32) before `fit`, so the GPU OOM retry can halve it. 361 passed, 2 xfailed; suite now ~92 s because GPU contract tests run.
 - **Task 7** — `TStide`, `MarkovChain` (vectorised `np.add.at`), `HmmDetector` (emission floor 1e-6) in `sequence_baselines.py`; config `tstide_rare_freq`, `hmm_states`; tests moved to `test_sequence_baselines.py`. Accepted as delivered. 366 passed, 2 xfailed.
 - **Task 8** — `deep.py` (`SeqClassifier` ×6 archs, `NextCallDetector` lstm/transformer), `catalog_sequence.py`, config `deep`, registry = 82 (34+6 / 36+6). Padding invariance tested for all six archs. Orchestrator fixes: tokens kept int32 on the host and cast per batch (halves host memory for W=1000); next-call scoring vectorised (was one GPU sync per window) — verified equal to the loop within 3e-8. 384 passed, 2 xfailed.
+- **Task 9** — runner v2: cap → cached features (`FEATURE_INPUT`) → densify/`skipped_memory` → sparse-aware `make_detector`; GPU OOM retry at half batch then `oom`; `non_finite_scores`; new keys `train_cap_applied, n_threads, batch_size_used, peak_ram_mb, peak_gpu_ram_mb`; `plan_runs(timestamps_ok)` + cost ordering; `save_plan`. Orchestrator fix: OOM retry now finds `batch_size` through the PyOD adapter (`_batch_size`), otherwise the 8 PyOD GPU models would retry at the same batch. Real-data check (ADFA E2, W=100, 4 models × F1–F4): 10/10 ok, cache populated, `sk_logreg_l2` F1 PR-AUC 0.413 = M1b value. 394 passed, 2 xfailed.
 
 ## Needs your eyes
 
@@ -39,3 +40,4 @@ Branch: `feat/phase1-plan2` (from `master` @ `1f5177f`).
 - Task 5: `n_jobs=1` on LogisticRegression triggers a sklearn 1.9 FutureWarning (param deprecated, no effect); `penalty="l1"` likewise deprecated in favour of `l1_ratio`. Both still work; revisit at the next sklearn upgrade.
 - Task 6: SO_GAAL / MO_GAAL are registry `gpu` but their constructors take neither `device` nor `batch_size` — they use PyOD's own device choice and cannot get the half-batch OOM retry. ALAD/AnoGAN accept no `random_state` (seeded only via global torch seeding in the worker).
 - Task 8: TCN adds a 1×1 conv stem (embed_dim → hidden) before the three dilated residual blocks so channel counts match; the plan did not pin this.
+- Task 9: `peak_ram_mb` is `ru_maxrss` of the process — only per-run once the process-per-run scheduler (Task 11) lands; in the current in-process runner it is the batch high-water mark. Excluded from the e2e reproducibility comparison.

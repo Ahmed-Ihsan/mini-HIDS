@@ -16,10 +16,11 @@ from hids.datasets.adfa import verify_adfa
 from hids.datasets.common import read_events
 from hids.datasets.ingest import IngestFailed, ingest_source
 from hids.datasets.lidds import verify_lidds
+from hids.features.cache import FeatureCache
 from hids.features.store import build_store, load_store, save_store
 from hids.features.windows import cap_windows, load_windows, make_windows, save_windows
-from hids.lineage import (splits_file, splits_lineage_file, splits_stale, stale_windows,
-                          store_dir, windows_file, windows_lineage_file)
+from hids.lineage import (sha256_file, splits_file, splits_lineage_file, splits_stale,
+                          stale_windows, store_dir, windows_file, windows_lineage_file)
 from hids.models.registry import REGISTRY
 from hids.paths import Paths
 from hids.report.leaderboard import write_leaderboards
@@ -92,7 +93,18 @@ def _cmd_window(a, paths, cfg) -> int:
     return 0
 
 
-def _bench_args(a, paths, cfg, splits):
+def _timestamps_ok(paths: Paths, splits: pl.DataFrame) -> bool:
+    """F5 needs usable timestamps for every source present in the experiment's traces."""
+    traces = pl.read_parquet(paths.traces_file, columns=["trace_id", "source"])
+    srcs = (traces.filter(pl.col("trace_id").is_in(splits["trace_id"]))
+            ["source"].unique().to_list())
+    if not srcs:
+        return True
+    sources = pl.read_parquet(paths.sources_file)
+    return bool(sources.filter(pl.col("source").is_in(srcs))["timestamp_available"].all())
+
+
+def _bench_args(a, paths, cfg, splits, timestamps_ok=True):
     datasets = sorted(splits["dataset"].unique().to_list())
     models = _csv(a.models) or list(REGISTRY)
     unknown = [m for m in models if m not in REGISTRY]
@@ -101,7 +113,8 @@ def _bench_args(a, paths, cfg, splits):
     sizes = _csv(a.window_sizes, int) or _saved_sizes(paths, a.experiment) or cfg.window_sizes
     fsets = _csv(a.feature_sets) or DEFAULT_FEATURE_SETS
     reg = {m: REGISTRY[m] for m in models}
-    return plan_runs(a.experiment, datasets, reg, fsets, sizes, cfg.seed), sizes
+    return (plan_runs(a.experiment, datasets, reg, fsets, sizes, cfg.seed,
+                      timestamps_ok=timestamps_ok), sizes)
 
 
 def _cmd_bench(a, paths, cfg) -> int:
@@ -116,7 +129,7 @@ def _cmd_bench(a, paths, cfg) -> int:
             print("working tree is dirty; commit or pass --allow-dirty", file=sys.stderr)
             return 2
     splits = load_splits(paths, a.experiment)
-    runs, sizes = _bench_args(a, paths, cfg, splits)
+    runs, sizes = _bench_args(a, paths, cfg, splits, _timestamps_ok(paths, splits))
     if a.action == "plan":
         print(f"{len(runs)} runs")
         for s in runs:
@@ -135,9 +148,14 @@ def _cmd_bench(a, paths, cfg) -> int:
         splits_file(paths, a.experiment), splits_lineage_file(paths, a.experiment),
         windows_file(paths, a.experiment, w),
         windows_lineage_file(paths, a.experiment, w)]) for w in sizes}
-    ctx = RunContext(paths=paths, cfg=cfg, stores=stores, windows=windows, registry=REGISTRY,
-                     code_version=version, is_dirty=dirty,
-                     fingerprint=fingerprint, splits=splits)
+    file_hashes = {"splits": sha256_file(splits_file(paths, a.experiment))}
+    file_hashes.update({f"w{w}": sha256_file(windows_file(paths, a.experiment, w))
+                        for w in sizes})
+    ctx = RunContext(paths=paths, cfg=cfg, stores=stores, windows=windows,
+                     traces=pl.read_parquet(paths.traces_file), registry=REGISTRY,
+                     code_version=version, is_dirty=dirty, fingerprint=fingerprint,
+                     splits=splits, cache=FeatureCache(paths.cache / "features"),
+                     file_hashes=file_hashes)
     summary = run_batch(runs, ctx)
     compact_results(paths)
     print(f"executed={summary.executed} skipped_existing={summary.skipped_existing} "

@@ -7,6 +7,7 @@ import pytest
 
 from hids.bench.runner import RunContext
 from hids.config import load_config
+from hids.features.cache import FeatureCache
 from hids.features.store import Seq, SequenceStore
 from hids.features.windows import make_windows
 from hids.models.registry import REGISTRY
@@ -42,10 +43,18 @@ def _build(tmp_path, n_normal, n_attack, split_of):
                                         "role": pl.String}, orient="row"
                           ).with_columns(dataset=pl.lit("adfa")).sort("trace_id")
     windows = make_windows(store, splits, 100, cfg)
+    traces = pl.DataFrame(
+        [{"trace_id": f"{kind}_{i:02d}", "source": "adfa",
+          "exploit_start_ts": None if kind == "normal" else 1_000,
+          "exploit_start_idx": None if kind == "normal" else 0}
+         for kind, n in (("normal", n_normal), ("attack", n_attack)) for i in range(n)],
+        schema={"trace_id": pl.String, "source": pl.String, "exploit_start_ts": pl.Int64,
+                "exploit_start_idx": pl.Int64})
     return RunContext(paths=Paths(tmp_path), cfg=cfg, stores={"adfa": store},
-                      windows={100: windows},
+                      windows={100: windows}, traces=traces,
                       registry=REGISTRY, code_version="test", is_dirty=False,
-                      fingerprint={100: "fp"}, splits=splits)
+                      fingerprint={100: "fp"}, splits=splits, cache=None,
+                      file_hashes={"splits": "s", "w100": "w"})
 
 
 def _std(kind, i):
@@ -57,6 +66,13 @@ def _std(kind, i):
 @pytest.fixture
 def tiny_ctx(tmp_path):
     return _build(tmp_path, 40, 20, _std)
+
+
+@pytest.fixture
+def tiny_ctx_cached(tmp_path):
+    ctx = _build(tmp_path, 40, 20, _std)
+    ctx.cache = FeatureCache(tmp_path / "cache")
+    return ctx
 
 
 @pytest.fixture

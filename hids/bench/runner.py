@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import os
+import resource
+import sys
 import time
 import traceback
 from collections.abc import Mapping
@@ -17,13 +19,16 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
+import scipy.sparse as sp
 
 from hids.bench.metrics import evaluate_scores, recording_rates
+from hids.bench.prep import apply_train_cap, densify
 from hids.bench.provenance import RunSpec, lib_versions, run_id
 from hids.bench.thresholds import threshold_f1, threshold_fpr
 from hids.config import Config
-from hids.features.build import build_features
-from hids.features.store import SequenceStore
+from hids.features.build import FEATURE_INPUT, build_features
+from hids.features.cache import CacheKey, FeatureCache
+from hids.features.store import SequenceStore, window_ts
 from hids.features.windows import window_codes
 from hids.models.spec import make_detector
 from hids.paths import Paths
@@ -31,8 +36,9 @@ from hids.paths import Paths
 RESULT_KEYS = (
     "run_id", "experiment", "dataset", "scenario", "modality", "paradigm", "family", "model",
     "feature_set", "window_size", "seed", "status", "error", "degenerate_scores", "attempt",
-    "preprocessing", "class_weight_used", "n_train_samples", "n_features", "train_time_s",
-    "infer_time_per_window_ms", "pr_auc", "roc_auc", "thr_fpr", "thr_f1", "tpr_at_fpr",
+    "preprocessing", "class_weight_used", "train_cap_applied", "n_train_samples", "n_features",
+    "n_threads", "batch_size_used", "train_time_s", "infer_time_per_window_ms", "peak_ram_mb",
+    "peak_gpu_ram_mb", "pr_auc", "roc_auc", "thr_fpr", "thr_f1", "tpr_at_fpr",
     "fpr_val_at_fpr", "fpr_test_at_fpr", "precision_at_fpr", "f1_at_fpr", "tp_at_fpr",
     "fp_at_fpr", "tn_at_fpr", "fn_at_fpr", "specificity_at_fpr", "accuracy_at_fpr",
     "balanced_accuracy_at_fpr", "mcc_at_fpr", "detection_rate_at_fpr",
@@ -49,10 +55,12 @@ RESULT_SCHEMA.update({k: _S for k in (
     "feature_set", "status", "error", "preprocessing", "code_version", "data_fingerprint",
     "lib_versions", "started_at", "finished_at")})
 RESULT_SCHEMA.update({k: _I for k in ("window_size", "seed", "attempt", "n_train_samples",
-                                      "n_features", "tp_at_fpr", "fp_at_fpr", "tn_at_fpr",
+                                      "n_features", "n_threads", "batch_size_used",
+                                      "tp_at_fpr", "fp_at_fpr", "tn_at_fpr",
                                       "fn_at_fpr", "tp_at_f1", "fp_at_f1", "tn_at_f1",
                                       "fn_at_f1")})
-RESULT_SCHEMA.update({k: _B for k in ("degenerate_scores", "class_weight_used", "is_dirty")})
+RESULT_SCHEMA.update({k: _B for k in ("degenerate_scores", "class_weight_used",
+                                      "train_cap_applied", "is_dirty")})
 
 
 @dataclass
@@ -61,11 +69,14 @@ class RunContext:
     cfg: Config
     stores: Mapping[str, SequenceStore]  # dataset -> store
     windows: dict[int, pl.DataFrame]
+    traces: pl.DataFrame
     registry: dict
     code_version: str
     is_dirty: bool
     fingerprint: dict[int, str]  # keyed by window size
     splits: pl.DataFrame
+    cache: FeatureCache | None
+    file_hashes: dict[str, str]  # "splits", f"w{w}" -> sha256 of the file
 
 
 @dataclass
@@ -111,6 +122,27 @@ def _select(w: pl.DataFrame, split: str, roles: list[str]) -> pl.DataFrame:
     return w.filter((pl.col("split") == split) & pl.col("role").is_in(roles))
 
 
+def _peak_ram_mb() -> float:
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+
+
+def _peak_gpu_ram_mb() -> float | None:
+    """Only meaningful if torch is already imported and its CUDA context is up."""
+    torch = sys.modules.get("torch")
+    if torch is not None and torch.cuda.is_initialized():
+        return torch.cuda.max_memory_allocated() / 2**20
+    return None
+
+
+def _batch_size(det) -> int | None:
+    """Batch size of a GPU detector, also when wrapped by an adapter (PyOD models)."""
+    for obj in (det, getattr(det, "estimator", None)):
+        bs = getattr(obj, "batch_size", None)
+        if bs is not None:
+            return int(bs)
+    return None
+
+
 def execute_run(spec: RunSpec, ctx: RunContext) -> tuple[dict, pl.DataFrame | None]:
     started = _now()
     try:
@@ -118,6 +150,28 @@ def execute_run(spec: RunSpec, ctx: RunContext) -> tuple[dict, pl.DataFrame | No
     except Exception as e:
         tb = "".join(traceback.format_exc().splitlines(keepends=True)[-20:])
         return _row(spec, ctx, "failed", started, error=f"{type(e).__name__}: {e}\n{tb}"), None
+
+
+def _features(spec: RunSpec, ctx: RunContext, fit: pl.DataFrame, val: pl.DataFrame,
+              test: pl.DataFrame, cap_hash: str | None) -> tuple:
+    """Train/val/test matrices for the run's feature set; cache-backed when available."""
+    store = ctx.stores[spec.dataset]
+    kind = FEATURE_INPUT[spec.feature_set]
+
+    def win(df: pl.DataFrame) -> list:
+        return window_ts(store, df) if kind == "ts" else window_codes(store, df)
+
+    if ctx.cache is None:
+        return build_features(spec.feature_set, spec.window_size, win(fit), win(val),
+                              win(test), top_k=ctx.cfg.ngram_top_k)
+    key = CacheKey(code_version=ctx.code_version, experiment=spec.experiment,
+                   dataset=spec.dataset, splits_hash=ctx.file_hashes["splits"],
+                   windows_hash=ctx.file_hashes[f"w{spec.window_size}"],
+                   window_size=spec.window_size, feature_set=spec.feature_set,
+                   paradigm=spec.paradigm, cap_hash=cap_hash or "none")
+    return ctx.cache.get_or_build(key, lambda: build_features(
+        spec.feature_set, spec.window_size, win(fit), win(val), win(test),
+        top_k=ctx.cfg.ngram_top_k))
 
 
 def _execute(spec: RunSpec, ctx: RunContext, started: str) -> tuple[dict, pl.DataFrame | None]:
@@ -131,25 +185,72 @@ def _execute(spec: RunSpec, ctx: RunContext, started: str) -> tuple[dict, pl.Dat
                     ["trace_id"].n_unique())
         if n_attack < 3 or not (fit["label"] == 1).any():
             return _row(spec, ctx, "skipped_insufficient_data", started,
-                        error=None, n_train_samples=fit.height), None
+                        error=None, n_train_samples=fit.height, train_cap_applied=False), None
     else:
         fit = _select(w, "train", ["normal"])
     val = _select(w, "val", ["normal", "attack"])
     test = _select(w, "test", ["normal", "attack"])
 
-    Xtr, Xva, Xte, _ = build_features(
-        spec.feature_set, spec.window_size, window_codes(ctx.stores[spec.dataset], fit),
-        window_codes(ctx.stores[spec.dataset], val),
-        window_codes(ctx.stores[spec.dataset], test), top_k=ctx.cfg.ngram_top_k)
-    det, prep = make_detector(model, spec.seed)
-    t0 = time.perf_counter()
-    det.fit(Xtr, fit["label"].to_numpy() if supervised else None)
-    train_time = time.perf_counter() - t0
+    fit, cap_hash = apply_train_cap(fit, model.train_cap, spec.seed, stratify=supervised)
+    Xtr, Xva, Xte, _ = _features(spec, ctx, fit, val, test, cap_hash)
 
-    t0 = time.perf_counter()
-    s_val, s_test = np.asarray(det.score(Xva)), np.asarray(det.score(Xte))
-    n_eval = val.height + test.height
-    infer_ms = (time.perf_counter() - t0) / max(n_eval, 1) * 1000
+    sparse_input = sp.issparse(Xtr)
+    if model.dense_only and any(sp.issparse(m) for m in (Xtr, Xva, Xte)):
+        dense = densify([Xtr, Xva, Xte], ctx.cfg.dense_limit)
+        if dense is None:
+            return _row(spec, ctx, "skipped_memory", started, error=None,
+                        n_train_samples=fit.height, n_features=int(Xtr.shape[1]),
+                        train_cap_applied=cap_hash is not None, n_threads=1,
+                        peak_ram_mb=_peak_ram_mb()), None
+        Xtr, Xva, Xte = dense
+        sparse_input = False
+
+    det, prep = make_detector(model, spec.seed, sparse=sparse_input)
+    y = fit["label"].to_numpy() if supervised else None
+
+    def fit_score(d) -> tuple[float, np.ndarray, np.ndarray, float]:
+        t0 = time.perf_counter()
+        d.fit(Xtr, y)
+        train_time = time.perf_counter() - t0
+        t0 = time.perf_counter()
+        s_val, s_test = np.asarray(d.score(Xva)), np.asarray(d.score(Xte))
+        n_eval = val.height + test.height
+        infer_ms = (time.perf_counter() - t0) / max(n_eval, 1) * 1000
+        return train_time, s_val, s_test, infer_ms
+
+    batch_used = None
+    if model.device == "gpu":
+        import torch
+        try:
+            train_time, s_val, s_test, infer_ms = fit_score(det)
+        except torch.cuda.OutOfMemoryError:
+            torch.cuda.empty_cache()
+            try:
+                bs = _batch_size(det)
+                det, prep = make_detector(model, spec.seed, sparse=sparse_input,
+                                          batch_size=bs // 2 if bs else None)
+                train_time, s_val, s_test, infer_ms = fit_score(det)
+            except torch.cuda.OutOfMemoryError as e:
+                torch.cuda.empty_cache()
+                return _row(spec, ctx, "oom", started, error=f"{type(e).__name__}: {e}",
+                            preprocessing=prep, n_train_samples=fit.height,
+                            n_features=int(Xtr.shape[1]),
+                            train_cap_applied=cap_hash is not None, n_threads=1,
+                            batch_size_used=None, peak_ram_mb=_peak_ram_mb(),
+                            peak_gpu_ram_mb=_peak_gpu_ram_mb()), None
+        batch_used = _batch_size(det)
+    else:
+        train_time, s_val, s_test, infer_ms = fit_score(det)
+
+    if not (np.isfinite(s_val).all() and np.isfinite(s_test).all()):
+        return _row(spec, ctx, "failed", started, error="non_finite_scores",
+                    preprocessing=prep,
+                    class_weight_used=bool(model.supports_class_weight and supervised),
+                    n_train_samples=fit.height, n_features=int(Xtr.shape[1]),
+                    train_time_s=train_time, infer_time_per_window_ms=infer_ms,
+                    train_cap_applied=cap_hash is not None, n_threads=1,
+                    batch_size_used=batch_used, peak_ram_mb=_peak_ram_mb(),
+                    peak_gpu_ram_mb=_peak_gpu_ram_mb()), None
 
     y_val, y_test = val["label"].to_numpy(), test["label"].to_numpy()
     normal_val = s_val[y_val == 0]
@@ -181,6 +282,9 @@ def _execute(spec: RunSpec, ctx: RunContext, started: str) -> tuple[dict, pl.Dat
                class_weight_used=bool(model.supports_class_weight and supervised),
                n_train_samples=fit.height, n_features=int(Xtr.shape[1]),
                train_time_s=train_time, infer_time_per_window_ms=infer_ms,
+               train_cap_applied=cap_hash is not None, n_threads=1,
+               batch_size_used=batch_used, peak_ram_mb=_peak_ram_mb(),
+               peak_gpu_ram_mb=_peak_gpu_ram_mb(),
                pr_auc=m["pr_auc"], roc_auc=m["roc_auc"], thr_fpr=thr_fpr, thr_f1=thr_f1,
                **fields)
     scores = pl.DataFrame({

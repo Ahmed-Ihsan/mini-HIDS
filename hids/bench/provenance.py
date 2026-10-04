@@ -10,6 +10,10 @@ from importlib import metadata
 from pathlib import Path
 from typing import Sequence
 
+import polars as pl
+
+from hids.paths import Paths
+
 
 @dataclass(frozen=True)
 class RunSpec:
@@ -81,8 +85,28 @@ def lib_versions() -> dict[str, str]:
     return out
 
 
+_COST_ORDER = {"fast": 0, "medium": 1, "slow": 2}
+
+
 def plan_runs(experiment: str, datasets: list[str], registry: dict, feature_sets: list[str],
-              window_sizes: list[int], seed: int) -> list[RunSpec]:
-    return [RunSpec(experiment, ds, m.name, fs, w, seed, m.paradigm, m.modality)
+              window_sizes: list[int], seed: int, *, timestamps_ok: bool = True) -> list[RunSpec]:
+    """F5 is planned only when every source has usable timestamps; runs come in cost
+    order (fast < medium < slow), then experiment, then window size, stable otherwise."""
+    runs = [RunSpec(experiment, ds, m.name, fs, w, seed, m.paradigm, m.modality)
             for ds in datasets for m in registry.values() for fs in feature_sets
-            if fs in m.inputs for w in window_sizes]
+            if fs in m.inputs and (timestamps_ok or fs != "F5") for w in window_sizes]
+    return sorted(runs, key=lambda r: (_COST_ORDER[registry[r.model].cost],
+                                       r.experiment, r.window_size))
+
+
+def save_plan(paths: Paths, experiment: str, runs: list[RunSpec], registry: dict,
+              code_version: str, fingerprint: dict[int, str]) -> Path:
+    rows = [{"run_id": run_id(r, code_version, fingerprint[r.window_size]), **asdict(r),
+             "cost": registry[r.model].cost, "device": registry[r.model].device}
+            for r in runs]
+    out = paths.results / "plan" / f"{experiment}.parquet"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(".parquet.tmp")
+    pl.DataFrame(rows).write_parquet(tmp)
+    os.replace(tmp, out)
+    return out
