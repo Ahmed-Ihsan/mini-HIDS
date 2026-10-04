@@ -31,6 +31,8 @@ class Config:
     deeplog_top_g: int
     slow_train_cap: int
     gp_train_cap: int
+    tstide_rare_freq: float
+    hmm_states: int
     cpu_workers: int
     slow_workers: int
     mem_floor_gb: int

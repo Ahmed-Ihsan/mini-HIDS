@@ -16,6 +16,8 @@ stide_k: 6
 deeplog_top_g: 9
 slow_train_cap: 20000
 gp_train_cap: 5000
+tstide_rare_freq: 0.00001
+hmm_states: 16
 cpu_workers: 16
 slow_workers: 4
 mem_floor_gb: 2

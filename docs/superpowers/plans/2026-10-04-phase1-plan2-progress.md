@@ -11,8 +11,8 @@ Branch: `feat/phase1-plan2` (from `master` @ `1f5177f`).
 | 4 Feature cache | committed | see log |
 | 5 Supervised catalog (34) | committed | see log |
 | 6 Unsupervised catalog (36) | committed | see log |
-| 7 t-STIDE / Markov / HMM | at-implementer | |
-| 8 Deep sequence + registry 82 | queued | |
+| 7 t-STIDE / Markov / HMM | committed | see log |
+| 8 Deep sequence + registry 82 | at-implementer | |
 | 9 execute_run v2 + plan | queued | |
 | 10 TTD / bootstrap / ties | queued | |
 | 11 Scheduler | queued | |
@@ -28,6 +28,7 @@ Branch: `feat/phase1-plan2` (from `master` @ `1f5177f`).
 - **Task 4** — `CacheKey`, `FeatureCache` (flock per key, tmp dir + `os.replace`, npy/npz, `clean_tmp`, `prune`). First run aborted when the session ended (tests only); resumed same OpenCode session. Spawn-process tests cover single build under contention and a SIGKILLed lock holder. 224 passed.
 - **Task 5** — `catalog_supervised.py` (34 specs per plan table, lazy boosting imports, CatBoost `allow_writing_files=False`). Orchestrator fix: OpenCode had widened the e2e smoke test to the whole registry and tolerated `failed`; restored SPEC §12.8 — smoke runs a fixed 5-model subset (`SMOKE_MODELS`) and requires all `ok` (suite 54 s → 26 s). 290 passed, 2 xfailed.
 - **Task 6** — `catalog_unsupervised.py` (36 PyOD specs), deps `combo`, `suod`, `tqdm`; ADR-0012 wording. All 36 pass the contract with library defaults (GPU ones ran on the RTX 4060). Orchestrator fix: DeepSVDD wrapper now exposes its effective `batch_size` (PyOD default 32) before `fit`, so the GPU OOM retry can halve it. 361 passed, 2 xfailed; suite now ~92 s because GPU contract tests run.
+- **Task 7** — `TStide`, `MarkovChain` (vectorised `np.add.at`), `HmmDetector` (emission floor 1e-6) in `sequence_baselines.py`; config `tstide_rare_freq`, `hmm_states`; tests moved to `test_sequence_baselines.py`. Accepted as delivered. 366 passed, 2 xfailed.
 
 ## Needs your eyes
 
