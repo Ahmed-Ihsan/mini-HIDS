@@ -9,8 +9,11 @@ import pytest
 from polars.testing import assert_frame_equal
 
 from hids.cli import main
-from hids.models.registry import REGISTRY
 from tests.fixtures.synthetic import fake_scap_text, make_synthetic_raw
+
+
+# representative subset (SPEC 12.8): supervised + unsupervised tabular, sequence
+SMOKE_MODELS = ["sk_logreg_l2", "sk_random_forest", "pyod_iforest", "pyod_ecod", "seq_stide"]
 
 
 def run_pipeline(root: Path, monkeypatch) -> None:
@@ -24,7 +27,7 @@ def run_pipeline(root: Path, monkeypatch) -> None:
         assert main(r + ["split", "--experiment", e]) == 0
         assert main(r + ["window", "--experiment", e, "--window-sizes", "100"]) == 0
         assert main(r + ["bench", "run", "--experiment", e, "--window-sizes", "100",
-                         "--allow-dirty"]) == 0
+                         "--models", ",".join(SMOKE_MODELS), "--allow-dirty"]) == 0
     assert main(r + ["report"]) == 0
 
 
@@ -35,7 +38,7 @@ def test_smoke_end_to_end(tmp_path, monkeypatch):
     runs = pl.read_parquet(tmp_path / "results/runs.parquet")
     for exp in ("E1", "E2", "E3"):
         assert set(runs.filter(pl.col("experiment") == exp)["status"]) == {"ok"}, exp
-    assert set(runs["model"]) == set(REGISTRY)
+    assert set(runs["model"]) == set(SMOKE_MODELS)
     lr = runs.filter((pl.col("experiment") == "E2") & (pl.col("dataset") == "adfa")
                      & (pl.col("model") == "sk_logreg_l2"))
     assert lr.height > 0 and all(v >= 0.9 for v in lr["pr_auc"])  # labels flow end to end

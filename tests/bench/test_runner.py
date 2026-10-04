@@ -113,7 +113,11 @@ def test_execute_run_exception_is_failed(tiny_ctx, monkeypatch):
 
 
 def _five(ctx):
-    runs = plan_runs("E2", ["adfa"], REGISTRY, ["F1", "F4"], [100], 42)
+    # the six Plan 1 models all fit the tiny synthetic data (newer catalog entries
+    # like sk_qda / sk_nusvc legitimately fail at this scale with library defaults)
+    reg = {n: REGISTRY[n] for n in ("sk_logreg_l2", "sk_random_forest", "pyod_iforest",
+                                    "pyod_ecod", "pyod_gmm5", "seq_stide")}
+    runs = plan_runs("E2", ["adfa"], reg, ["F1", "F4"], [100], 42)
     return [r for r in runs if r.model != "pyod_gmm5"]
 
 

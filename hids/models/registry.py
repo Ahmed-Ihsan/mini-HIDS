@@ -1,10 +1,8 @@
-"""Walking-skeleton model registry (6 models; Plan 2 grows it to 82)."""
+"""Model registry assembled from the per-paradigm catalogs (SPEC section 8)."""
 from __future__ import annotations
 
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.linear_model import LogisticRegression
-
 from hids.config import Config, load_config
+from hids.models.catalog_supervised import supervised_specs
 from hids.models.sequence_baselines import Stide
 from hids.models.spec import ModelSpec
 
@@ -26,18 +24,7 @@ def _gmm5(seed):
 
 def get_registry(cfg: Config) -> dict[str, ModelSpec]:
     tab = dict(modality="tabular", dense_only=False, needs_pca=False, device="cpu", train_cap=None)
-    specs = [
-        ModelSpec(name="sk_logreg_l2", family="linear", paradigm="supervised",
-                  inputs=frozenset({"F1", "F2", "F3", "F5"}), needs_scaling=True,
-                  supports_class_weight=True, cost="fast",
-                  factory=lambda seed: LogisticRegression(max_iter=1000, class_weight="balanced", random_state=seed),
-                  **tab),
-        ModelSpec(name="sk_random_forest", family="ensemble", paradigm="supervised",
-                  inputs=frozenset({"F1", "F2", "F3", "F5"}), needs_scaling=False,
-                  supports_class_weight=True, cost="medium",
-                  factory=lambda seed: RandomForestClassifier(
-                      n_estimators=100, class_weight="balanced", n_jobs=1, random_state=seed),
-                  **tab),
+    specs = supervised_specs(cfg) + [
         ModelSpec(name="pyod_iforest", family="ensemble_od", paradigm="unsupervised",
                   inputs=frozenset({"F1", "F5"}), needs_scaling=False,
                   supports_class_weight=False, cost="fast", factory=_iforest,
