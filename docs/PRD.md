@@ -108,6 +108,8 @@ at what false-alarm cost, how fast, and how cheaply — and whether their scores
 
 - Local sessions are **assumed clean** (no real compromise during recording); label source is recorded as `assumed_normal_local`.
 - LID-DS 2021 and ADFA-LD are downloadable and usable for research under their licenses.
+  ADFA-LD: confirmed — Harvard Dataverse `doi:10.7910/DVN/IFTZPF`, CC0 1.0 (2026-10-04).
+  LID-DS 2021: pending — not yet downloaded (official Proton Drive share, 15 scenarios, ≈ 87 GB zipped).
 - sysdig `modern_bpf` supports the host kernel (7.2) — verified by FR-1 before anything else is built on it.
 
 ## 11. Risks and mitigations
