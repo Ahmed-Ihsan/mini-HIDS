@@ -17,7 +17,7 @@ Branch: `feat/phase1-plan2` (from `master` @ `1f5177f`).
 | 10 TTD / bootstrap / ties | committed | see log |
 | 11 Scheduler | committed | see log |
 | 12 CLI | committed | see log |
-| 13 E2 full grid (M2a) | running (orchestrator) | |
+| 13 E2 full grid (M2a) | committed | see log |
 | 14 LID-DS + E1 (M2b) | queued — needs LID-DS download | |
 
 ## Review notes
@@ -34,6 +34,7 @@ Branch: `feat/phase1-plan2` (from `master` @ `1f5177f`).
 - **Task 10** — `time_to_detect` (polars, per attack trace first flagged label-1 window), `bootstrap.py` (`bootstrap_groups`, `grouped_bootstrap`), 8 CI keys + 8 TTD keys in the runner, `tied_with_best` in leaderboards. Accepted deviation: bootstrap AUCs use exact numpy implementations (`roc_auc_fast`, `pr_auc_fast`, pinned equal to sklearn by test) — 9.3 s vs 38.7 s per run at 1,000 resamples × 50k windows. 405 passed, 2 xfailed.
 - **Task 11** — `worker.py` (`JobContext`, `seed_everything`, `load_worker_context`, `worker_main`), `scheduler.py` (`run_parallel`: spawn process per run, CPU/slow/GPU slots, timeouts, psutil watchdog + solo oom retry, crash → `failed`, external SIGKILL → `oom`, SIGINT clean stop); config `watchdog_interval_s`; SPEC §12.2 + ADR-0013 wording. Orchestrator fixes: reap/launch every 0.2 s with the watchdog on its own 2 s interval (was a 2 s idle per slot turnover — ~1 h over E1's ~15k runs); ADR-0013 no longer mentions `max_tasks_per_child`. 415 passed, 2 xfailed; suite now ~4 min (scheduler tests spawn ~30 processes).
 - **Task 12** — `bench plan` (saves plan, prints counts by cost × device, `--verbose` listing), `bench run` via `run_parallel` (`--workers`, `--retry-failed`, `--only-fast`, Ctrl-C → 130), `bench status` (per status + `remaining` vs plan); per-experiment default feature sets. Smoke test pins `--feature-sets F1,F4` to keep its 5-model grid. Accepted as delivered. 418 passed, 2 xfailed.
+- **Task 13** — E2 full grid: 672 runs, 645 ok / 22 failed / 4 timeout / 1 oom, `remaining: 0`; 4 h 34 m wall-clock. Every non-ok run traced to a library-default or hardware cause (no code defects). Reproducibility: 3 CPU + 1 GPU run re-executed bit-identically. Notes: `docs/runs/2026-10-05-m2-e2.md`.
 
 ## Needs your eyes
 
@@ -45,3 +46,5 @@ Branch: `feat/phase1-plan2` (from `master` @ `1f5177f`).
 - Task 8: TCN adds a 1×1 conv stem (embed_dim → hidden) before the three dilated residual blocks so channel counts match; the plan did not pin this.
 - Task 9: `peak_ram_mb` is `ru_maxrss` of the process — only per-run once the process-per-run scheduler (Task 11) lands; in the current in-process runner it is the batch high-water mark. Excluded from the e2e reproducibility comparison.
 - Task 11: workers are `daemon=True` processes, so a model that tries to spawn its own child processes would fail (recorded as `failed`). None of the 82 should with `n_jobs=1`; watch the E2 run for it.
+- **Decision needed — F1 UNK column vs PyOD PCA.** F1's UNK bucket is all-zero in training rows by construction (vocabulary is learned from training), so `pyod_pca` (library defaults) hits a zero eigenvalue and returns non-finite scores for every test window on E2 F1 W=100/250 → `failed`. Options: (a) keep as `failed` (honest out-of-the-box result; current behaviour); (b) drop training-constant columns in every tabular pipeline — but that removes the unseen-syscall signal distance-based detectors (KNN/LOF/…) use at test time. Recommendation: (a).
+- E2: `sk_qda` fails on F1 at all window sizes (`LinAlgError`: class-1 covariance not full rank) with library defaults — recorded `failed` per ADR-0008 (no `reg_param` tuning).
