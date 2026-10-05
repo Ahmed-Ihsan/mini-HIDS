@@ -1,9 +1,11 @@
 import numpy as np
+import polars as pl
 import pytest
 from sklearn.metrics import (accuracy_score, average_precision_score,
                              balanced_accuracy_score, matthews_corrcoef, roc_auc_score)
 
-from hids.bench.metrics import evaluate_scores, recording_rates
+from hids.bench.metrics import (evaluate_scores, pr_auc_fast, recording_rates,
+                                time_to_detect, roc_auc_fast)
 from hids.bench.thresholds import threshold_f1, threshold_fpr
 
 
@@ -78,3 +80,49 @@ def test_recording_rates():
 def test_recording_rates_none_denominators():
     r = recording_rates([0.9], [0], ["n0"], ["normal"], ["local"], 0.5)
     assert r["detection_rate"] is None and r["false_alarm_rec_rate"] is None
+
+
+def test_fast_auc_matches_sklearn():
+    rng = np.random.default_rng(5)
+    for _ in range(50):
+        n = int(rng.integers(2, 80))
+        y = (rng.random(n) < 0.4).astype(int)
+        if y.sum() in (0, n):
+            continue
+        s = np.round(rng.random(n), 1)  # tie-heavy
+        assert roc_auc_fast(y, s) == pytest.approx(roc_auc_score(y, s), abs=1e-12)
+        assert pr_auc_fast(y, s) == pytest.approx(average_precision_score(y, s), abs=1e-12)
+    s = np.full(10, 0.5)
+    y = np.r_[np.ones(3), np.zeros(7)].astype(int)
+    assert roc_auc_fast(y, s) == pytest.approx(roc_auc_score(y, s), abs=1e-12)
+    assert pr_auc_fast(y, s) == pytest.approx(average_precision_score(y, s), abs=1e-12)
+
+
+def test_ttd_hand_computed():
+    # one attack trace, exploit at ts=10 s / idx=50; flagged label-1 windows end at
+    # 12 s/idx 80 and 15 s/idx 99 -> first by end_idx gives 2.0 s, 30 calls
+    test = pl.DataFrame({
+        "trace_id": ["lidds:S1:x"] * 4, "role": ["attack"] * 4,
+        "label": [1, 0, 1, 1],
+        "end_ts": [11_000_000_000, 13_000_000_000, 12_000_000_000, 15_000_000_000],
+        "end_idx": [55, 70, 80, 99]})
+    scores = [0.3, 0.9, 0.8, 0.7]     # flagged: label-0 idx 70 (ignored), label-1 idx 80, 99
+    traces = pl.DataFrame({"trace_id": ["lidds:S1:x"], "exploit_start_ts": [10_000_000_000],
+                           "exploit_start_idx": [50]})
+    d = time_to_detect(test, scores, 0.5, traces)
+    assert set(d) == {"ttd_s_median", "ttd_s_p90", "ttd_calls_median", "ttd_calls_p90"}
+    assert d["ttd_s_median"] == pytest.approx(2.0) and d["ttd_s_p90"] == pytest.approx(2.0)
+    assert d["ttd_calls_median"] == 30.0 and d["ttd_calls_p90"] == 30.0
+
+
+def test_ttd_null_for_adfa():
+    test = pl.DataFrame({"trace_id": ["adfa:attack:00"], "role": ["attack"], "label": [1],
+                         "end_ts": [12_000_000_000], "end_idx": [80]},
+                        schema={"trace_id": pl.String, "role": pl.String, "label": pl.Int64,
+                                "end_ts": pl.Int64, "end_idx": pl.Int64})
+    traces = pl.DataFrame({"trace_id": ["adfa:attack:00"], "exploit_start_ts": [None],
+                           "exploit_start_idx": [None]},
+                          schema={"trace_id": pl.String, "exploit_start_ts": pl.Int64,
+                                  "exploit_start_idx": pl.Int64})
+    d = time_to_detect(test, [0.9], 0.5, traces)
+    assert all(v is None for v in d.values())

@@ -17,7 +17,12 @@ def write_leaderboards(runs: pl.DataFrame, out_dir: Path) -> list[Path]:
         exp, ds, mod, w, fs = key
         name = f"{exp}__{str(ds).replace('/', '_')}__{mod}__w{w}__{fs}.csv"
         path = out_dir / name
-        g.sort("pr_auc", descending=True, nulls_last=True).write_csv(path)
+        g = g.sort("pr_auc", descending=True, nulls_last=True)
+        best_low = g["pr_auc_ci_low"][0]
+        tied = [True] + [h is not None and best_low is not None and h >= best_low
+                         for h in g["pr_auc_ci_high"].to_list()[1:]]
+        (g.with_columns(tied_with_best=pl.Series(tied, dtype=pl.Boolean))
+          .write_csv(path))
         written.append(path)
     summary = (runs.group_by("experiment", "status").agg(count=pl.len())
                .sort("experiment", "status"))

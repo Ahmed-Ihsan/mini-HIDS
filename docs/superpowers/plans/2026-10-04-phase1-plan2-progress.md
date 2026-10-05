@@ -14,8 +14,8 @@ Branch: `feat/phase1-plan2` (from `master` @ `1f5177f`).
 | 7 t-STIDE / Markov / HMM | committed | see log |
 | 8 Deep sequence + registry 82 | committed | see log |
 | 9 execute_run v2 + plan | committed | see log |
-| 10 TTD / bootstrap / ties | at-implementer | |
-| 11 Scheduler | queued | |
+| 10 TTD / bootstrap / ties | committed | see log |
+| 11 Scheduler | at-implementer | |
 | 12 CLI | queued | |
 | 13 E2 full grid (M2a) | queued | |
 | 14 LID-DS + E1 (M2b) | queued — needs LID-DS download | |
@@ -31,6 +31,7 @@ Branch: `feat/phase1-plan2` (from `master` @ `1f5177f`).
 - **Task 7** — `TStide`, `MarkovChain` (vectorised `np.add.at`), `HmmDetector` (emission floor 1e-6) in `sequence_baselines.py`; config `tstide_rare_freq`, `hmm_states`; tests moved to `test_sequence_baselines.py`. Accepted as delivered. 366 passed, 2 xfailed.
 - **Task 8** — `deep.py` (`SeqClassifier` ×6 archs, `NextCallDetector` lstm/transformer), `catalog_sequence.py`, config `deep`, registry = 82 (34+6 / 36+6). Padding invariance tested for all six archs. Orchestrator fixes: tokens kept int32 on the host and cast per batch (halves host memory for W=1000); next-call scoring vectorised (was one GPU sync per window) — verified equal to the loop within 3e-8. 384 passed, 2 xfailed.
 - **Task 9** — runner v2: cap → cached features (`FEATURE_INPUT`) → densify/`skipped_memory` → sparse-aware `make_detector`; GPU OOM retry at half batch then `oom`; `non_finite_scores`; new keys `train_cap_applied, n_threads, batch_size_used, peak_ram_mb, peak_gpu_ram_mb`; `plan_runs(timestamps_ok)` + cost ordering; `save_plan`. Orchestrator fix: OOM retry now finds `batch_size` through the PyOD adapter (`_batch_size`), otherwise the 8 PyOD GPU models would retry at the same batch. Real-data check (ADFA E2, W=100, 4 models × F1–F4): 10/10 ok, cache populated, `sk_logreg_l2` F1 PR-AUC 0.413 = M1b value. 394 passed, 2 xfailed.
+- **Task 10** — `time_to_detect` (polars, per attack trace first flagged label-1 window), `bootstrap.py` (`bootstrap_groups`, `grouped_bootstrap`), 8 CI keys + 8 TTD keys in the runner, `tied_with_best` in leaderboards. Accepted deviation: bootstrap AUCs use exact numpy implementations (`roc_auc_fast`, `pr_auc_fast`, pinned equal to sklearn by test) — 9.3 s vs 38.7 s per run at 1,000 resamples × 50k windows. 405 passed, 2 xfailed.
 
 ## Needs your eyes
 

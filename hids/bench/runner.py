@@ -21,7 +21,9 @@ import numpy as np
 import polars as pl
 import scipy.sparse as sp
 
-from hids.bench.metrics import evaluate_scores, recording_rates
+from hids.bench.bootstrap import bootstrap_groups, grouped_bootstrap
+from hids.bench.metrics import (evaluate_scores, pr_auc_fast, recording_rates,
+                                roc_auc_fast, time_to_detect)
 from hids.bench.prep import apply_train_cap, densify
 from hids.bench.provenance import RunSpec, lib_versions, run_id
 from hids.bench.thresholds import threshold_f1, threshold_fpr
@@ -45,8 +47,14 @@ RESULT_KEYS = (
     "false_alarm_rec_rate_at_fpr", "tpr_at_f1", "fpr_val_at_f1", "fpr_test_at_f1",
     "precision_at_f1", "f1_at_f1", "tp_at_f1", "fp_at_f1", "tn_at_f1", "fn_at_f1",
     "specificity_at_f1", "accuracy_at_f1", "balanced_accuracy_at_f1", "mcc_at_f1",
-    "detection_rate_at_f1", "false_alarm_rec_rate_at_f1", "code_version",
-    "is_dirty", "data_fingerprint", "lib_versions", "started_at", "finished_at")
+    "detection_rate_at_f1", "false_alarm_rec_rate_at_f1",
+    "pr_auc_ci_low", "pr_auc_ci_high", "roc_auc_ci_low", "roc_auc_ci_high",
+    "tpr_at_fpr_ci_low", "tpr_at_fpr_ci_high", "fpr_test_at_fpr_ci_low",
+    "fpr_test_at_fpr_ci_high", "ttd_s_median_at_fpr", "ttd_s_p90_at_fpr",
+    "ttd_calls_median_at_fpr", "ttd_calls_p90_at_fpr", "ttd_s_median_at_f1",
+    "ttd_s_p90_at_f1", "ttd_calls_median_at_f1", "ttd_calls_p90_at_f1",
+    "code_version", "is_dirty", "data_fingerprint", "lib_versions", "started_at",
+    "finished_at")
 
 _S, _F, _I, _B = pl.String, pl.Float64, pl.Int64, pl.Boolean
 RESULT_SCHEMA = {k: _F for k in RESULT_KEYS}
@@ -141,6 +149,42 @@ def _batch_size(det) -> int | None:
         if bs is not None:
             return int(bs)
     return None
+
+
+def _two_class(fn) -> callable:
+    """Wrap a two-class metric so single-class resamples are skipped (None)."""
+
+    def call(s: np.ndarray, y: np.ndarray) -> float | None:
+        if not ((y == 1).any() and (y == 0).any()):
+            return None
+        return float(fn(y, s))
+
+    return call
+
+
+def _bootstrap_ci_fields(s_test: np.ndarray, y_test: np.ndarray, test: pl.DataFrame,
+                         cfg: Config, thr_fpr: float | None) -> dict:
+    """Grouped-bootstrap CI bounds (SPEC §10.3); tau_fpr held fixed inside resamples."""
+    metrics = {"pr_auc": _two_class(pr_auc_fast), "roc_auc": _two_class(roc_auc_fast)}
+    if thr_fpr is not None:
+
+        def tpr(s: np.ndarray, y: np.ndarray) -> float | None:
+            pos = int((y == 1).sum())
+            return float(((s >= thr_fpr) & (y == 1)).sum() / pos) if pos else None
+
+        def fpr(s: np.ndarray, y: np.ndarray) -> float | None:
+            neg = int((y == 0).sum())
+            return float(((s >= thr_fpr) & (y == 0)).sum() / neg) if neg else None
+
+        metrics["tpr_at_fpr"] = tpr
+        metrics["fpr_test_at_fpr"] = fpr
+    res = grouped_bootstrap(s_test, y_test, bootstrap_groups(test), metrics,
+                            cfg.bootstrap_resamples, cfg.seed)
+    fields: dict = {}
+    for name in ("pr_auc", "roc_auc", "tpr_at_fpr", "fpr_test_at_fpr"):
+        low, high = res.get(name, (None, None))
+        fields[f"{name}_ci_low"], fields[f"{name}_ci_high"] = low, high
+    return fields
 
 
 def execute_run(spec: RunSpec, ctx: RunContext) -> tuple[dict, pl.DataFrame | None]:
@@ -265,6 +309,8 @@ def _execute(spec: RunSpec, ctx: RunContext, started: str) -> tuple[dict, pl.Dat
         m_test = evaluate_scores(s_test, y_test, thr)
         rec = recording_rates(s_test, y_test, test["trace_id"], test["role"],
                               test["source"], thr)
+        ttd = time_to_detect(test, s_test, thr, ctx.traces)
+        fields.update({f"{k}_at_{tag}": v for k, v in ttd.items()})
         fields.update({f"tpr_at_{tag}": m_test["tpr"], f"fpr_val_at_{tag}": m_val["fpr"],
                        f"fpr_test_at_{tag}": m_test["fpr"],
                        f"precision_at_{tag}": m_test["precision"], f"f1_at_{tag}": m_test["f1"],
@@ -286,7 +332,8 @@ def _execute(spec: RunSpec, ctx: RunContext, started: str) -> tuple[dict, pl.Dat
                batch_size_used=batch_used, peak_ram_mb=_peak_ram_mb(),
                peak_gpu_ram_mb=_peak_gpu_ram_mb(),
                pr_auc=m["pr_auc"], roc_auc=m["roc_auc"], thr_fpr=thr_fpr, thr_f1=thr_f1,
-               **fields)
+               **fields,
+               **_bootstrap_ci_fields(s_test, y_test, test, ctx.cfg, thr_fpr))
     scores = pl.DataFrame({
         "window_id": val["window_id"].to_list() + test["window_id"].to_list(),
         "score": np.concatenate([s_val, s_test]).astype(np.float64)},

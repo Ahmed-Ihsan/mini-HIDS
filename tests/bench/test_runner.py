@@ -311,6 +311,16 @@ def test_cache_shared_between_models(tiny_ctx_cached):
     assert len([p for p in ctx.cache.root.iterdir() if p.is_dir()]) == 1
 
 
+def test_ok_run_has_bootstrap_ci(tiny_ctx):
+    ctx = tiny_ctx
+    ctx.cfg = replace(ctx.cfg, bootstrap_resamples=50)
+    row, _ = execute_run(LOGREG, ctx)
+    assert row["status"] == "ok"
+    assert row["pr_auc_ci_low"] is not None and row["pr_auc_ci_high"] is not None
+    assert row["pr_auc_ci_low"] <= row["pr_auc"] <= row["pr_auc_ci_high"]
+    assert row["roc_auc_ci_low"] is not None and row["roc_auc_ci_high"] is not None
+
+
 def test_batch_size_found_through_pyod_adapter():
     from hids.bench.runner import _batch_size
     from hids.models.registry import REGISTRY
