@@ -21,6 +21,7 @@ hmm_states: 16
 deep: {epochs: 10, batch_size: 256, lr: 0.001, embed_dim: 64, hidden: 128}
 cpu_workers: 16
 slow_workers: 4
+watchdog_interval_s: 2
 mem_floor_gb: 2
 timeouts_s: {fast: 900, medium: 3600, slow: 10800}
 bootstrap_resamples: 1000

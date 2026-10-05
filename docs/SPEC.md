@@ -318,7 +318,7 @@ Scores: `results/scores/<run_id>.parquet` with `window_id, score`.
 - **Order:** cost class fast → medium → slow; within a class, by experiment then window size.
 
 ### 12.2 Execution (ADR-0013)
-- Each run executes in a fresh worker process (`ProcessPoolExecutor(max_tasks_per_child=1)`).
+- Each run executes in a freshly spawned worker process (one `multiprocessing` spawn-context `Process` per run, so a single run can be killed on timeout or memory pressure without disturbing others).
 - CPU runs are single-threaded: `OMP_NUM_THREADS = MKL_NUM_THREADS = OPENBLAS_NUM_THREADS = 1`, estimator `n_jobs = 1` (also `thread_count` / `nthread` for boosting libraries). Recorded as `n_threads = 1`.
 - CPU pool: 16 workers *(config)*; at most 4 *(config)* concurrently running `slow` runs.
 - **Memory watchdog** (main process, `psutil`, 2 s interval): if system available memory < 2 GB *(config)*, kill the worker with the largest RSS; mark `oom`. `oom` runs are retried once at the end of the batch with no other run active; `attempt` is incremented.

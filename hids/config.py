@@ -36,6 +36,7 @@ class Config:
     deep: dict[str, float]
     cpu_workers: int
     slow_workers: int
+    watchdog_interval_s: int
     mem_floor_gb: int
     timeouts_s: dict[str, int]
     bootstrap_resamples: int

@@ -104,9 +104,12 @@ def _scenario(dataset: str) -> str | None:
     return "adfa" if dataset == "adfa" else None
 
 
-def _row(spec: RunSpec, ctx: RunContext, status: str, started_at: str, *, error=None,
+def _row(spec: RunSpec, ctx, status: str, started_at: str, *, error=None,
          **fields) -> dict:
-    """The single constructor of result rows, so every status has the same keys."""
+    """The single constructor of result rows, so every status has the same keys.
+
+    `ctx` is only read for registry, code_version, is_dirty and fingerprint, so
+    callers outside a full RunContext (the scheduler) may pass a light stand-in."""
     row = dict.fromkeys(RESULT_KEYS)
     model = ctx.registry.get(spec.model)
     row.update(

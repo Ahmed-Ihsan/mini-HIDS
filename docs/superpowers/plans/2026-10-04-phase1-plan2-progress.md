@@ -15,8 +15,8 @@ Branch: `feat/phase1-plan2` (from `master` @ `1f5177f`).
 | 8 Deep sequence + registry 82 | committed | see log |
 | 9 execute_run v2 + plan | committed | see log |
 | 10 TTD / bootstrap / ties | committed | see log |
-| 11 Scheduler | at-implementer | |
-| 12 CLI | queued | |
+| 11 Scheduler | committed | see log |
+| 12 CLI | at-implementer | |
 | 13 E2 full grid (M2a) | queued | |
 | 14 LID-DS + E1 (M2b) | queued — needs LID-DS download | |
 
@@ -32,6 +32,7 @@ Branch: `feat/phase1-plan2` (from `master` @ `1f5177f`).
 - **Task 8** — `deep.py` (`SeqClassifier` ×6 archs, `NextCallDetector` lstm/transformer), `catalog_sequence.py`, config `deep`, registry = 82 (34+6 / 36+6). Padding invariance tested for all six archs. Orchestrator fixes: tokens kept int32 on the host and cast per batch (halves host memory for W=1000); next-call scoring vectorised (was one GPU sync per window) — verified equal to the loop within 3e-8. 384 passed, 2 xfailed.
 - **Task 9** — runner v2: cap → cached features (`FEATURE_INPUT`) → densify/`skipped_memory` → sparse-aware `make_detector`; GPU OOM retry at half batch then `oom`; `non_finite_scores`; new keys `train_cap_applied, n_threads, batch_size_used, peak_ram_mb, peak_gpu_ram_mb`; `plan_runs(timestamps_ok)` + cost ordering; `save_plan`. Orchestrator fix: OOM retry now finds `batch_size` through the PyOD adapter (`_batch_size`), otherwise the 8 PyOD GPU models would retry at the same batch. Real-data check (ADFA E2, W=100, 4 models × F1–F4): 10/10 ok, cache populated, `sk_logreg_l2` F1 PR-AUC 0.413 = M1b value. 394 passed, 2 xfailed.
 - **Task 10** — `time_to_detect` (polars, per attack trace first flagged label-1 window), `bootstrap.py` (`bootstrap_groups`, `grouped_bootstrap`), 8 CI keys + 8 TTD keys in the runner, `tied_with_best` in leaderboards. Accepted deviation: bootstrap AUCs use exact numpy implementations (`roc_auc_fast`, `pr_auc_fast`, pinned equal to sklearn by test) — 9.3 s vs 38.7 s per run at 1,000 resamples × 50k windows. 405 passed, 2 xfailed.
+- **Task 11** — `worker.py` (`JobContext`, `seed_everything`, `load_worker_context`, `worker_main`), `scheduler.py` (`run_parallel`: spawn process per run, CPU/slow/GPU slots, timeouts, psutil watchdog + solo oom retry, crash → `failed`, external SIGKILL → `oom`, SIGINT clean stop); config `watchdog_interval_s`; SPEC §12.2 + ADR-0013 wording. Orchestrator fixes: reap/launch every 0.2 s with the watchdog on its own 2 s interval (was a 2 s idle per slot turnover — ~1 h over E1's ~15k runs); ADR-0013 no longer mentions `max_tasks_per_child`. 415 passed, 2 xfailed; suite now ~4 min (scheduler tests spawn ~30 processes).
 
 ## Needs your eyes
 
@@ -42,3 +43,4 @@ Branch: `feat/phase1-plan2` (from `master` @ `1f5177f`).
 - Task 6: SO_GAAL / MO_GAAL are registry `gpu` but their constructors take neither `device` nor `batch_size` — they use PyOD's own device choice and cannot get the half-batch OOM retry. ALAD/AnoGAN accept no `random_state` (seeded only via global torch seeding in the worker).
 - Task 8: TCN adds a 1×1 conv stem (embed_dim → hidden) before the three dilated residual blocks so channel counts match; the plan did not pin this.
 - Task 9: `peak_ram_mb` is `ru_maxrss` of the process — only per-run once the process-per-run scheduler (Task 11) lands; in the current in-process runner it is the batch high-water mark. Excluded from the e2e reproducibility comparison.
+- Task 11: workers are `daemon=True` processes, so a model that tries to spawn its own child processes would fail (recorded as `failed`). None of the 82 should with `n_jobs=1`; watch the E2 run for it.
