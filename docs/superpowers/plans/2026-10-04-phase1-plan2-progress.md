@@ -16,8 +16,8 @@ Branch: `feat/phase1-plan2` (from `master` @ `1f5177f`).
 | 9 execute_run v2 + plan | committed | see log |
 | 10 TTD / bootstrap / ties | committed | see log |
 | 11 Scheduler | committed | see log |
-| 12 CLI | at-implementer | |
-| 13 E2 full grid (M2a) | queued | |
+| 12 CLI | committed | see log |
+| 13 E2 full grid (M2a) | running (orchestrator) | |
 | 14 LID-DS + E1 (M2b) | queued — needs LID-DS download | |
 
 ## Review notes
@@ -33,6 +33,7 @@ Branch: `feat/phase1-plan2` (from `master` @ `1f5177f`).
 - **Task 9** — runner v2: cap → cached features (`FEATURE_INPUT`) → densify/`skipped_memory` → sparse-aware `make_detector`; GPU OOM retry at half batch then `oom`; `non_finite_scores`; new keys `train_cap_applied, n_threads, batch_size_used, peak_ram_mb, peak_gpu_ram_mb`; `plan_runs(timestamps_ok)` + cost ordering; `save_plan`. Orchestrator fix: OOM retry now finds `batch_size` through the PyOD adapter (`_batch_size`), otherwise the 8 PyOD GPU models would retry at the same batch. Real-data check (ADFA E2, W=100, 4 models × F1–F4): 10/10 ok, cache populated, `sk_logreg_l2` F1 PR-AUC 0.413 = M1b value. 394 passed, 2 xfailed.
 - **Task 10** — `time_to_detect` (polars, per attack trace first flagged label-1 window), `bootstrap.py` (`bootstrap_groups`, `grouped_bootstrap`), 8 CI keys + 8 TTD keys in the runner, `tied_with_best` in leaderboards. Accepted deviation: bootstrap AUCs use exact numpy implementations (`roc_auc_fast`, `pr_auc_fast`, pinned equal to sklearn by test) — 9.3 s vs 38.7 s per run at 1,000 resamples × 50k windows. 405 passed, 2 xfailed.
 - **Task 11** — `worker.py` (`JobContext`, `seed_everything`, `load_worker_context`, `worker_main`), `scheduler.py` (`run_parallel`: spawn process per run, CPU/slow/GPU slots, timeouts, psutil watchdog + solo oom retry, crash → `failed`, external SIGKILL → `oom`, SIGINT clean stop); config `watchdog_interval_s`; SPEC §12.2 + ADR-0013 wording. Orchestrator fixes: reap/launch every 0.2 s with the watchdog on its own 2 s interval (was a 2 s idle per slot turnover — ~1 h over E1's ~15k runs); ADR-0013 no longer mentions `max_tasks_per_child`. 415 passed, 2 xfailed; suite now ~4 min (scheduler tests spawn ~30 processes).
+- **Task 12** — `bench plan` (saves plan, prints counts by cost × device, `--verbose` listing), `bench run` via `run_parallel` (`--workers`, `--retry-failed`, `--only-fast`, Ctrl-C → 130), `bench status` (per status + `remaining` vs plan); per-experiment default feature sets. Smoke test pins `--feature-sets F1,F4` to keep its 5-model grid. Accepted as delivered. 418 passed, 2 xfailed.
 
 ## Needs your eyes
 

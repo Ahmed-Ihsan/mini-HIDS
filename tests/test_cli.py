@@ -6,8 +6,11 @@ from hids.config import load_config
 from hids.datasets.ingest import ingest_source
 from hids.features.store import Seq, SequenceStore, load_store, save_store
 from hids.lineage import stale_windows, store_dir
+from hids.models.registry import REGISTRY
 from hids.paths import Paths
 from tests.fixtures.adfa import make_adfa
+
+BENCH_MODELS = "sk_logreg_l2,seq_stide,sk_svc_rbf"  # fast, fast, slow — all cpu
 
 
 def test_bench_run_refuses_dirty(tmp_path, monkeypatch, capsys):
@@ -105,3 +108,42 @@ def test_stale_when_store_changes(tmp_path, monkeypatch, capsys):
     assert stale_windows(p, "E2", 100)
     code, out = _bench(r, "100", capsys)
     assert code == 1 and "hids window" in out.err
+
+
+def test_bench_plan_writes_file_and_counts(tmp_path, monkeypatch, capsys):
+    r = _adfa_pipeline(tmp_path, monkeypatch)
+    assert main(r + ["window", "--experiment", "E2", "--window-sizes", "100"]) == 0
+    capsys.readouterr()
+    code = main(r + ["bench", "plan", "--experiment", "E2", "--models", BENCH_MODELS,
+                     "--window-sizes", "100"])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert (Paths(tmp_path).results / "plan" / "E2.parquet").exists()
+    # logreg/svc take F1,F2,F3 of the E2 default sets, stide takes F4: 3 + 1 + 3
+    assert out.splitlines() == ["7 runs", "fast cpu: 4", "slow cpu: 3"]
+
+
+def test_bench_status_remaining(tmp_path, monkeypatch, capsys):
+    r = _adfa_pipeline(tmp_path, monkeypatch)
+    assert main(r + ["window", "--experiment", "E2", "--window-sizes", "100"]) == 0
+    assert main(r + ["bench", "plan", "--experiment", "E2", "--models", BENCH_MODELS,
+                     "--window-sizes", "100"]) == 0
+    capsys.readouterr()
+    assert main(r + ["bench", "run", "--experiment", "E2", "--models", BENCH_MODELS,
+                     "--window-sizes", "100", "--only-fast", "--workers", "2"]) == 0
+    capsys.readouterr()
+    assert main(r + ["bench", "status", "--experiment", "E2"]) == 0
+    out = capsys.readouterr().out
+    assert "ok: 4" in out and "remaining: 3" in out  # planned 7 - 4 fast executed
+
+
+def test_only_fast(tmp_path, monkeypatch, capsys):
+    r = _adfa_pipeline(tmp_path, monkeypatch)
+    assert main(r + ["window", "--experiment", "E2", "--window-sizes", "100"]) == 0
+    capsys.readouterr()
+    code = main(r + ["bench", "run", "--experiment", "E2", "--models", BENCH_MODELS,
+                     "--window-sizes", "100", "--only-fast", "--workers", "2"])
+    assert code == 0
+    runs = pl.read_parquet(Paths(tmp_path).results / "runs.parquet")
+    assert runs.height == 4
+    assert set(runs["model"]) <= {m for m, s in REGISTRY.items() if s.cost == "fast"}

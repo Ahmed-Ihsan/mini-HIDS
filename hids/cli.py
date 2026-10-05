@@ -3,30 +3,34 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections import Counter
 from pathlib import Path
 
 import polars as pl
 
 import hids
-from hids.bench.provenance import code_version, data_fingerprint, plan_runs
-from hids.bench.runner import RunContext, compact_results, run_batch
+from hids.bench.provenance import code_version, data_fingerprint, plan_runs, save_plan
+from hids.bench.runner import compact_results
+from hids.bench.scheduler import run_parallel
 from hids.bench.splits import assign_splits, load_splits, save_splits
+from hids.bench.worker import JobContext
 from hids.config import load_config
 from hids.datasets.adfa import verify_adfa
 from hids.datasets.common import read_events
 from hids.datasets.ingest import IngestFailed, ingest_source
 from hids.datasets.lidds import verify_lidds
-from hids.features.cache import FeatureCache
-from hids.features.store import build_store, load_store, save_store
-from hids.features.windows import cap_windows, load_windows, make_windows, save_windows
-from hids.lineage import (sha256_file, splits_file, splits_lineage_file, splits_stale,
-                          stale_windows, store_dir, windows_file, windows_lineage_file)
+from hids.features.store import build_store, save_store
+from hids.features.windows import cap_windows, make_windows, save_windows
+from hids.lineage import (splits_file, splits_lineage_file, splits_stale, stale_windows,
+                          store_dir, windows_file, windows_lineage_file)
 from hids.models.registry import REGISTRY
 from hids.paths import Paths
 from hids.report.leaderboard import write_leaderboards
 
 EXPERIMENTS = ["E1", "E2", "E3"]
-DEFAULT_FEATURE_SETS = ["F1", "F4"]
+DEFAULT_FEATURE_SETS = {"E1": ["F1", "F2", "F3", "F4", "F5"],
+                        "E2": ["F1", "F2", "F3", "F4"],
+                        "E3": ["F1", "F2", "F3", "F4", "F5"]}
 
 
 def _csv(s: str | None, cast=str) -> list | None:
@@ -111,52 +115,78 @@ def _bench_args(a, paths, cfg, splits, timestamps_ok=True):
     if unknown:
         raise SystemExit(f"unknown model(s): {unknown}")
     sizes = _csv(a.window_sizes, int) or _saved_sizes(paths, a.experiment) or cfg.window_sizes
-    fsets = _csv(a.feature_sets) or DEFAULT_FEATURE_SETS
+    fsets = _csv(a.feature_sets) or DEFAULT_FEATURE_SETS[a.experiment]
     reg = {m: REGISTRY[m] for m in models}
     return (plan_runs(a.experiment, datasets, reg, fsets, sizes, cfg.seed,
                       timestamps_ok=timestamps_ok), sizes)
 
 
-def _cmd_bench(a, paths, cfg) -> int:
-    if a.action == "status":
-        runs = compact_results(paths)
-        for r in runs.group_by("status").agg(n=pl.len()).sort("status").iter_rows():
-            print(f"{r[0]}: {r[1]}")
-        return 0
-    if a.action == "run":
-        version, dirty = code_version(Path(hids.__file__).resolve().parents[1])
-        if dirty and not a.allow_dirty:
-            print("working tree is dirty; commit or pass --allow-dirty", file=sys.stderr)
-            return 2
-    splits = load_splits(paths, a.experiment)
-    runs, sizes = _bench_args(a, paths, cfg, splits, _timestamps_ok(paths, splits))
-    if a.action == "plan":
-        print(f"{len(runs)} runs")
+def _fingerprints(paths: Paths, experiment: str, sizes: list[int]) -> dict[int, str]:
+    return {w: data_fingerprint([
+        splits_file(paths, experiment), splits_lineage_file(paths, experiment),
+        windows_file(paths, experiment, w),
+        windows_lineage_file(paths, experiment, w)]) for w in sizes}
+
+
+def _print_plan(runs: list, verbose: bool) -> None:
+    print(f"{len(runs)} runs")
+    counts = Counter((REGISTRY[r.model].cost, REGISTRY[r.model].device) for r in runs)
+    for cost in ("fast", "medium", "slow"):
+        for device in ("cpu", "gpu"):
+            if counts[cost, device]:
+                print(f"{cost} {device}: {counts[cost, device]}")
+    if verbose:
         for s in runs:
             print(f"{s.model} {s.feature_set} w={s.window_size} {s.dataset}")
-        return 0
+
+
+def _bench_status(a, paths: Paths) -> int:
+    rows = compact_results(paths).filter(pl.col("experiment") == a.experiment)
+    plan_file = paths.results / "plan" / f"{a.experiment}.parquet"
+    remaining = None
+    if plan_file.exists():
+        planned = pl.read_parquet(plan_file)["run_id"].to_list()
+        rows = rows.filter(pl.col("run_id").is_in(planned))
+        remaining = len(planned) - rows.height
+    for r in rows.group_by("status").agg(n=pl.len()).sort("status").iter_rows():
+        print(f"{r[0]}: {r[1]}")
+    if remaining is not None:
+        print(f"remaining: {remaining}")
+    return 0
+
+
+def _cmd_bench(a, paths, cfg) -> int:
+    if a.action == "status":
+        return _bench_status(a, paths)
+    repo = Path(hids.__file__).resolve().parents[1]
+    version, dirty = code_version(repo)
+    if a.action == "run" and dirty and not a.allow_dirty:
+        print("working tree is dirty; commit or pass --allow-dirty", file=sys.stderr)
+        return 2
+    splits = load_splits(paths, a.experiment)
+    runs, sizes = _bench_args(a, paths, cfg, splits, _timestamps_ok(paths, splits))
     stale = [w for w in sizes if stale_windows(paths, a.experiment, w)]
     if stale:
         print(f"error: window file(s) for w={stale} are missing lineage or were not derived "
               f"from the current traces and split; rerun `hids split --experiment "
               f"{a.experiment}` / `hids window --experiment {a.experiment}`", file=sys.stderr)
         return 1
-    stores = {d: load_store(store_dir(paths, a.experiment, d))
-              for d in sorted(splits["dataset"].unique().to_list())}
-    windows = {w: load_windows(paths, a.experiment, w) for w in sizes}
-    fingerprint = {w: data_fingerprint([
-        splits_file(paths, a.experiment), splits_lineage_file(paths, a.experiment),
-        windows_file(paths, a.experiment, w),
-        windows_lineage_file(paths, a.experiment, w)]) for w in sizes}
-    file_hashes = {"splits": sha256_file(splits_file(paths, a.experiment))}
-    file_hashes.update({f"w{w}": sha256_file(windows_file(paths, a.experiment, w))
-                        for w in sizes})
-    ctx = RunContext(paths=paths, cfg=cfg, stores=stores, windows=windows,
-                     traces=pl.read_parquet(paths.traces_file), registry=REGISTRY,
-                     code_version=version, is_dirty=dirty, fingerprint=fingerprint,
-                     splits=splits, cache=FeatureCache(paths.cache / "features"),
-                     file_hashes=file_hashes)
-    summary = run_batch(runs, ctx)
+    fingerprint = _fingerprints(paths, a.experiment, sizes)
+    save_plan(paths, a.experiment, runs, REGISTRY, version, fingerprint)
+    if a.action == "plan":
+        _print_plan(runs, a.verbose)
+        return 0
+    if a.only_fast:
+        runs = [r for r in runs if REGISTRY[r.model].cost == "fast"]
+    job = JobContext(root=str(paths.root), experiment=a.experiment, code_version=version,
+                     is_dirty=dirty, fingerprint=fingerprint)
+    try:
+        summary = run_parallel(runs, job, cfg,
+                               workers=a.workers if a.workers is not None else cfg.cpu_workers,
+                               slow_workers=cfg.slow_workers, retry_failed=a.retry_failed)
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return 130
     compact_results(paths)
     print(f"executed={summary.executed} skipped_existing={summary.skipped_existing} "
           f"failed={summary.failed}")
@@ -192,6 +222,10 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--models")
     b.add_argument("--feature-sets")
     b.add_argument("--window-sizes")
+    b.add_argument("--workers", type=int)
+    b.add_argument("--retry-failed", action="store_true")
+    b.add_argument("--only-fast", action="store_true")
+    b.add_argument("--verbose", action="store_true")
     b.add_argument("--allow-dirty", action="store_true")
     b.set_defaults(fn=_cmd_bench)
     sub.add_parser("report").set_defaults(fn=_cmd_report)
