@@ -8,6 +8,8 @@ from __future__ import annotations
 import io
 import json
 import subprocess
+import tempfile
+import uuid
 from collections.abc import Callable, Iterable, Iterator
 from datetime import datetime
 from itertools import chain, islice
@@ -22,7 +24,7 @@ from hids.datasets.common import (
     conform_events,
     make_trace_id,
 )
-from hids.datasets.merge import filter_non_syscall, merge_entry_exit
+from hids.datasets.merge import merge_entry_exit
 
 # The leading "*" makes sysdig print every event, writing <NA> for unavailable fields.
 # Without it sysdig silently skips any event lacking one of the fields: every enter
@@ -60,15 +62,21 @@ def parse_sysdig_line(line: str) -> dict | None:
         return None
 
 
-def parse_sysdig_batch(lines: list[str]) -> tuple[pl.DataFrame, int]:
-    """Vectorised twin of `parse_sysdig_line` with identical acceptance rules; the
-    line parser remains the test oracle. Returns (rows, n_malformed)."""
+def parse_sysdig_batch(
+    lines: list[str], drop: frozenset[str] = frozenset(),
+) -> tuple[pl.DataFrame, int, int]:
+    """Vectorised twin of `parse_sysdig_line`. Returns (rows, n_malformed, n_dropped).
+
+    Well-shaped (9-field) lines whose event type is in `drop` are removed before the
+    field checks: some non-syscall events (e.g. `switch`) have no pid and would
+    otherwise count as malformed. Every other line gets the line parser's acceptance
+    rules; the line parser plus that type check remains the test oracle."""
     malformed = len(lines)
     s = pl.Series(lines, dtype=pl.String).str.strip_chars_end("\r\n")
     shaped = s.filter(s.str.count_matches("\t", literal=True) == 8)
     malformed -= shaped.len()
     if shaped.is_empty():
-        return pl.DataFrame(schema=_RAW_SCHEMA), malformed
+        return pl.DataFrame(schema=_RAW_SCHEMA), malformed, 0
     rows = pl.read_csv(
         io.StringIO("\n".join(shaped.to_list())), separator="\t", has_header=False,
         new_columns=list(_RAW_SCHEMA), quote_char=None,
@@ -78,6 +86,11 @@ def parse_sysdig_batch(lines: list[str]) -> tuple[pl.DataFrame, int]:
         pl.when(pl.col(c) == "<NA>").then(None).otherwise(pl.col(c)).alias(c)
         for c in _RAW_SCHEMA
     )
+    n_dropped = 0
+    if drop:
+        n_shaped = rows.height
+        rows = rows.filter(~pl.col("syscall").is_in(list(drop)).fill_null(False))
+        n_dropped = n_shaped - rows.height
     str_ppid, str_ret = rows["ppid"].is_null(), rows["ret"].is_null()
     rows = rows.with_columns(
         pl.col(c).cast(pl.Int64, strict=False)
@@ -89,7 +102,7 @@ def parse_sysdig_batch(lines: list[str]) -> tuple[pl.DataFrame, int]:
         & (str_ppid | rows["ppid"].is_not_null()) & (str_ret | rows["ret"].is_not_null())
     )
     out = rows.filter(good).select(list(_RAW_SCHEMA))
-    return out, malformed + rows.height - out.height
+    return out, malformed + rows.height - out.height, n_dropped
 
 
 def _line_batches(lines: Iterable[str], batch_lines: int) -> Iterator[list[str]]:
@@ -115,19 +128,6 @@ def _hold_trailing_entries(rows: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFra
     return held, marked.filter(~pl.col("_pos").is_in(held_pos)).drop("_pos")
 
 
-_EVT_TYPE_RE = r"^(?:[^\t]*\t){6}([^\t]*)"
-
-
-def _drop_non_syscall_lines(lines: list[str], drop: frozenset[str]) -> tuple[list[str], int]:
-    """Remove configured non-syscall event types by their type field before parsing:
-    some (e.g. `switch`) have no pid, so the parser would count them as malformed."""
-    if not drop or not lines:
-        return lines, 0
-    s = pl.Series(lines, dtype=pl.String)
-    kept = s.filter(~s.str.extract(_EVT_TYPE_RE, 1).is_in(list(drop)).fill_null(False))
-    return kept.to_list(), len(lines) - kept.len()
-
-
 def iter_merged_batches(
     lines: Iterable[str], drop: frozenset[str], batch_lines: int,
 ) -> Iterator[tuple[pl.DataFrame, IngestStats]]:
@@ -139,11 +139,9 @@ def iter_merged_batches(
     """
     held: pl.DataFrame | None = None
     for batch in _line_batches(lines, batch_lines):
-        batch, n_pre = _drop_non_syscall_lines(batch, drop)
-        rows, n_malformed = parse_sysdig_batch(batch)
-        delta = IngestStats("", malformed_lines=n_malformed, raw_events=rows.height + n_pre)
-        rows, n_dropped = filter_non_syscall(rows, drop)
-        delta.non_syscall_dropped = n_dropped + n_pre
+        rows, n_malformed, n_dropped = parse_sysdig_batch(batch, drop)
+        delta = IngestStats("", malformed_lines=n_malformed, raw_events=rows.height + n_dropped,
+                            non_syscall_dropped=n_dropped)
         if held is not None:
             rows = pl.concat([held, rows])
         held, rest = _hold_trailing_entries(rows)
@@ -160,18 +158,41 @@ def iter_merged_batches(
         )
 
 
+# How long a reader container gets to exit after SIGTERM before it is force-removed.
+_STOP_TIMEOUT_S = 10.0
+
+
 def sysdig_text(path: Path, image: str, fmt: str) -> Iterator[str]:
     # absolute: podman reads a relative "-v dir:..." source as a named volume
     path = Path(path).resolve()
-    argv = ["podman", "run", "--rm", "--entrypoint", "sysdig",
+    # named, so a reader that ignores SIGTERM can be force-removed (SIGKILL on the
+    # podman client is not proxied to the container)
+    name = f"hids-read-{uuid.uuid4().hex[:12]}"
+    argv = ["podman", "run", "--rm", "--name", name, "--entrypoint", "sysdig",
             "-v", f"{path.parent}:/in:ro,Z", image,
             "-r", f"/in/{path.name}", "-p", fmt]
-    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    for line in proc.stdout:
-        yield line.rstrip("\n")
-    err = proc.stderr.read()
-    if proc.wait() != 0:
-        raise RuntimeError(f"sysdig failed for {path}: {err}")
+    # stderr goes to a file: a piped stderr nobody drains would block sysdig once full
+    # errors="replace": stderr may echo raw process-name bytes; never mask the failure
+    with tempfile.TemporaryFile("w+", errors="replace") as err:
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=err, text=True,
+                                errors="replace")
+        try:
+            for line in proc.stdout:
+                yield line.rstrip("\n")
+            rc = proc.wait()
+        finally:
+            if proc.returncode is None:  # consumer stopped early: stop the container
+                proc.terminate()
+                try:
+                    proc.wait(timeout=_STOP_TIMEOUT_S)
+                except subprocess.TimeoutExpired:
+                    subprocess.run(["podman", "rm", "-f", name], capture_output=True)
+                    proc.kill()
+                    proc.wait()
+            proc.stdout.close()
+        if rc != 0:
+            err.seek(0)
+            raise RuntimeError(f"sysdig failed for {path}: {err.read()}")
 
 
 def scap_to_text(path: Path, image: str) -> Iterator[str]:
