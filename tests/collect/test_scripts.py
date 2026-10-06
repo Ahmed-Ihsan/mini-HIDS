@@ -1,5 +1,6 @@
 """Tests for the collector shell scripts and `hids collect probe|record` (SPEC §4.1–4.2)."""
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -16,6 +17,7 @@ def run_record(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run([str(RECORD), *args], capture_output=True, text=True)
 
 
+@pytest.mark.skipif(shutil.which("shellcheck") is None, reason="shellcheck not installed")
 def test_shellcheck_clean():
     r = subprocess.run(
         ["shellcheck", str(REPO / "collect" / "probe_test.sh"), str(RECORD)],
@@ -32,10 +34,14 @@ def test_record_usage_errors():
 @pytest.mark.skipif(os.geteuid() == 0, reason="the root check needs a non-root user")
 def test_record_requires_root():
     local = REPO / "data" / "raw" / "local"
+    session = local / "session_999"
+    if session.exists():
+        pytest.skip(f"{session} is a real recording")
     existed = local.exists()  # real recordings may have created it already
-    r = run_record("session_001", "--activities", "smoke")
+    r = run_record(session.name, "--activities", "smoke")
     assert r.returncode == 2
-    assert local.exists() == existed  # the root check comes before any mkdir
+    # the root check comes before any mkdir
+    assert not session.exists() and local.exists() == existed
 
 
 def test_record_argv_from_config():

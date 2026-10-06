@@ -15,8 +15,8 @@
 # Do NOT run miniHids benchmark steps while recording: they would either end up
 # in the capture or steal CPU from it.
 #
-# Exit codes: 0 recorded and validated ok, 1 capture failed or the session did
-# not validate, 2 not run as root, 3 session directory already exists, 64
+# Exit codes: 0 recorded and validated ok, 1 capture failed, a recorder container
+# is already running, or the session did not validate, 2 not run as root, 3 session directory already exists, 64
 # usage error.
 set -euo pipefail
 
@@ -88,26 +88,49 @@ if [[ ${EUID} -ne 0 ]]; then
   echo "record.sh: must run as root (rootful podman): sudo collect/record.sh $SESSION --activities $ACTIVITIES" >&2
   exit 2
 fi
-SUDO_UID=${SUDO_UID:-0}
-SUDO_GID=${SUDO_GID:-0}
-
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PROJECT=$(cd "$SCRIPT_DIR/.." && pwd)
 DIR=$PROJECT/data/raw/local/"$SESSION"
+
+# Owner of everything the recorder creates. Without sudo (su, pkexec) fall back to
+# the project's owner rather than root, which would lock the user out of the data.
+SUDO_UID=${SUDO_UID:-$(stat -c %u "$PROJECT")}
+SUDO_GID=${SUDO_GID:-$(stat -c %g "$PROJECT")}
 
 if [[ -e $DIR ]]; then
   echo "record.sh: session directory already exists: $DIR" >&2
   exit 3
 fi
 
+# A leftover recorder would make `podman run --name hids-sysdig` fail; checking first
+# also means the cleanup below can only ever remove this run's container.
+if podman container exists hids-sysdig; then
+  echo "record.sh: a hids-sysdig container already exists (another recording?); remove it with: sudo podman rm -f hids-sysdig" >&2
+  exit 1
+fi
+
 # Create data/raw/local as the invoking user: a root-owned 0700 parent would lock the
 # user out of every session (validation and ingest run unprivileged).
 sudo -u "#${SUDO_UID}" mkdir -p "$PROJECT/data/raw/local"
+# chown also repairs a parent left root-owned by an earlier version of this script
+chown "${SUDO_UID}:${SUDO_GID}" "$PROJECT/data/raw/local"
 chmod 0700 "$PROJECT/data/raw/local"
 
 umask 077
 mkdir -p "$DIR"
 chmod 0700 "$DIR"
+
+# On every exit, failed captures included, remove the recorder container (once this
+# run may have created it) and hand the session dir back to the user, so
+# sysdig.stderr stays readable and a failed session can be removed without sudo.
+STARTED=0
+cleanup() {
+  if [[ $STARTED -eq 1 ]]; then
+    podman rm -f hids-sysdig >/dev/null 2>&1 || true
+  fi
+  chown -R "${SUDO_UID}:${SUDO_GID}" "$DIR" 2>/dev/null || true
+}
+trap cleanup EXIT
 
 KERNEL=$(uname -r)
 podman image inspect "$IMAGE" >/dev/null 2>&1 || podman pull "$IMAGE" >/dev/null
@@ -117,6 +140,9 @@ START_TIME=$(date --iso-8601=seconds)
 
 FILTER="not container.name = hids-sysdig and not proc.name in (sysdig, conmon, podman, crun) and not proc.exepath startswith \"$PROJECT/.venv/\""
 
+# Set before the run: a Ctrl-C while `podman run -d` starts the container must still
+# remove it (no other hids-sysdig can exist, see the check above).
+STARTED=1
 # --entrypoint sysdig skips the image's scap-driver-loader (see probe_test.sh):
 # the loader would try to dkms-build the kernel module, which modern_bpf does
 # not need, and delay (or break) the start of the capture.
@@ -133,7 +159,6 @@ INTERRUPTED=0
 # On INT/TERM stop the container (sysdig then finalises the capture) and let
 # the script continue to the normal finalisation below.
 trap 'INTERRUPTED=1; podman stop -t 10 hids-sysdig >/dev/null 2>&1 || true' INT TERM
-trap 'podman rm -f hids-sysdig >/dev/null 2>&1 || true' EXIT
 
 WAIT_RC=0
 podman wait hids-sysdig >/dev/null || WAIT_RC=$?
