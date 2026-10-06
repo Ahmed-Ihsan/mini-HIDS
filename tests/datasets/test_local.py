@@ -348,3 +348,31 @@ def test_sysdig_text_mounts_absolute_dir(monkeypatch, tmp_path):
     list(scap_to_text(Path("sess") / "capture-000.scap.gz", "img:1"))
     mount = calls["argv"][calls["argv"].index("-v") + 1]
     assert mount == f"{tmp_path / 'sess'}:/in:ro,Z"
+
+
+def test_formats_print_events_with_missing_fields():
+    """sysdig drops events lacking any -p field unless the format starts with '*';
+    without it every enter event (no %evt.rawres) vanished from local captures."""
+    from hids.collect.validate import VALIDATE_FORMAT
+    assert SYSDIG_FORMAT.startswith("*") and VALIDATE_FORMAT.startswith("*")
+
+
+def test_parse_enter_line_with_na_fields():
+    p = parse_sysdig_line("1791302743798305791\t4837\t4870\t<NA>\tKMS thread\t<NA>"
+                          "\twrite\t>\t<NA>")
+    assert p["dir"] == ">" and p["ret"] is None and p["ppid"] is None and p["exe"] is None
+
+
+def test_pidless_non_syscall_events_count_as_dropped_not_malformed():
+    """sysdig `switch` events carry no pid; they are dropped by type, not miscounted
+    as malformed lines."""
+    lines = ["1791302743798424490\t<NA>\t0\t<NA>\t<NA>\t<NA>\tswitch\t>\t<NA>",
+             "1700000000000000000\t10\t11\t1\tbash\t/usr/bin/bash\tread\t>\t<NA>",
+             "1700000000000000100\t10\t11\t1\tbash\t/usr/bin/bash\tread\t<\t5",
+             "garbage"]
+    out = list(iter_merged_batches(lines, frozenset({"switch"}), 100))
+    total = {k: sum(getattr(d, k) for _, d in out)
+             for k in ("raw_events", "non_syscall_dropped", "malformed_lines", "merged_pairs")}
+    assert total == {"raw_events": 3, "non_syscall_dropped": 1, "malformed_lines": 1,
+                     "merged_pairs": 1}
+    assert sum(m.height for m, _ in out) == 1

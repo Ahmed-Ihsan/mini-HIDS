@@ -30,7 +30,7 @@ def test_count_excluded():
     assert count_excluded([line("sysdig", CID[:12], "/p/.venv/bin/sysdig")],
                           CID, "/p/.venv/") == 1
     assert EXCLUDED_PROCS >= {"sysdig", "conmon", "podman", "crun"}
-    assert VALIDATE_FORMAT == "%proc.name\t%container.id\t%proc.exepath"
+    assert VALIDATE_FORMAT == "*%proc.name\t%container.id\t%proc.exepath"
 
 
 def write_session(root, drops):

@@ -146,7 +146,7 @@ Per trace: raw events read, non-syscall events dropped, merged pairs, unmatched 
 For local traces `event_idx` follows the merged stream order (ingest runs in bounded batches): a long-blocking call's row appears where its exit was read, and per-thread order is exact.
 
 ### 5.2 Local (`sysdig -r` over each capture file)
-Output format: `%evt.rawtime %proc.pid %thread.tid %proc.ppid %proc.name %proc.exepath %evt.type %evt.dir %evt.rawres`.
+Output format: `%evt.rawtime %proc.pid %thread.tid %proc.ppid %proc.name %proc.exepath %evt.type %evt.dir %evt.rawres`. The format string starts with `*` (sysdig otherwise skips every event lacking one of the fields — all enter events, which have no `%evt.rawres`, and part of the exits); unavailable fields print as `<NA>` and become null. Configured non-syscall event types are dropped by their type field before parsing (`switch` has no pid). Exit events of some calls (e.g. `getpid`, `madvise`) carry no result, so `ret` is null for them.
 Labels: `label = 0`, `label_source = assumed_normal_local`.
 
 ### 5.3 LID-DS 2021

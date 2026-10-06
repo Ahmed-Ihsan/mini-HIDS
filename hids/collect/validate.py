@@ -11,7 +11,8 @@ from hids.collect.manifest import MANIFEST_NAME, write_manifest
 from hids.config import Config, load_config
 from hids.datasets.local import sysdig_text
 
-VALIDATE_FORMAT = "%proc.name\t%container.id\t%proc.exepath"
+# "*": count every event, even those lacking a field (see SYSDIG_FORMAT)
+VALIDATE_FORMAT = "*%proc.name\t%container.id\t%proc.exepath"
 EXCLUDED_PROCS = frozenset({"sysdig", "conmon", "podman", "crun"})
 
 

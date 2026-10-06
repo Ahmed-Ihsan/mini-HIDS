@@ -24,8 +24,11 @@ from hids.datasets.common import (
 )
 from hids.datasets.merge import filter_non_syscall, merge_entry_exit
 
+# The leading "*" makes sysdig print every event, writing <NA> for unavailable fields.
+# Without it sysdig silently skips any event lacking one of the fields: every enter
+# event (no %evt.rawres) and ~13% of exits on a real desktop capture.
 SYSDIG_FORMAT = (
-    "%evt.rawtime\t%proc.pid\t%thread.tid\t%proc.ppid\t%proc.name\t%proc.exepath"
+    "*%evt.rawtime\t%proc.pid\t%thread.tid\t%proc.ppid\t%proc.name\t%proc.exepath"
     "\t%evt.type\t%evt.dir\t%evt.rawres"
 )
 _RAW_SCHEMA = {
@@ -112,6 +115,19 @@ def _hold_trailing_entries(rows: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFra
     return held, marked.filter(~pl.col("_pos").is_in(held_pos)).drop("_pos")
 
 
+_EVT_TYPE_RE = r"^(?:[^\t]*\t){6}([^\t]*)"
+
+
+def _drop_non_syscall_lines(lines: list[str], drop: frozenset[str]) -> tuple[list[str], int]:
+    """Remove configured non-syscall event types by their type field before parsing:
+    some (e.g. `switch`) have no pid, so the parser would count them as malformed."""
+    if not drop or not lines:
+        return lines, 0
+    s = pl.Series(lines, dtype=pl.String)
+    kept = s.filter(~s.str.extract(_EVT_TYPE_RE, 1).is_in(list(drop)).fill_null(False))
+    return kept.to_list(), len(lines) - kept.len()
+
+
 def iter_merged_batches(
     lines: Iterable[str], drop: frozenset[str], batch_lines: int,
 ) -> Iterator[tuple[pl.DataFrame, IngestStats]]:
@@ -123,10 +139,11 @@ def iter_merged_batches(
     """
     held: pl.DataFrame | None = None
     for batch in _line_batches(lines, batch_lines):
+        batch, n_pre = _drop_non_syscall_lines(batch, drop)
         rows, n_malformed = parse_sysdig_batch(batch)
-        delta = IngestStats("", malformed_lines=n_malformed, raw_events=rows.height)
+        delta = IngestStats("", malformed_lines=n_malformed, raw_events=rows.height + n_pre)
         rows, n_dropped = filter_non_syscall(rows, drop)
-        delta.non_syscall_dropped = n_dropped
+        delta.non_syscall_dropped = n_dropped + n_pre
         if held is not None:
             rows = pl.concat([held, rows])
         held, rest = _hold_trailing_entries(rows)
