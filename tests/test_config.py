@@ -10,6 +10,7 @@ def test_defaults_loaded():
     assert cfg.timeouts_s == {"fast": 900, "medium": 3600, "slow": 10800}
     assert cfg.drop_warn_pct == 1.0 and cfg.profile == "workstation-default"
     assert cfg.capture_file_mb == 1000 and cfg.ingest_batch_lines == 5_000_000
+    assert cfg.top_k_models == 10
     assert {"switch", "procexit", "signaldeliver"} <= cfg.non_syscall_events
 
 

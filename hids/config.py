@@ -46,6 +46,7 @@ class Config:
     session_minutes: int
     capture_file_mb: int
     ingest_batch_lines: int
+    top_k_models: int
     sysdig_image: str
     drop_warn_pct: float
     profile: str

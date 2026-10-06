@@ -31,6 +31,7 @@ sysdig_snaplen: 1
 session_minutes: 30
 capture_file_mb: 1000
 ingest_batch_lines: 5000000
+top_k_models: 10
 sysdig_image: docker.io/sysdig/sysdig:0.41.4
 drop_warn_pct: 1.0
 profile: workstation-default

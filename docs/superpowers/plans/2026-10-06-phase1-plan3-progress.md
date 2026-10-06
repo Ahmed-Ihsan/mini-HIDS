@@ -10,8 +10,8 @@ Branch: `feat/phase1-plan3` (from `master` @ `616c687`).
 | 3 Streaming local ingest | committed | see log |
 | 4 Streaming stores / vectorised windows / caps | committed | see log |
 | 5 False alarms per hour | committed | see log |
-| 6 Ranks / rank matrix / top-k | in progress | |
-| 7 E3C + L2 | queued | |
+| 6 Ranks / rank matrix / top-k | committed | see log |
+| 7 E3C + L2 | in progress | |
 | 8 L1 + shuffled-label self-test | queued | |
 | 9 E4 + alias map | queued | |
 | 10 L3 | queued | |
@@ -28,5 +28,6 @@ Branch: `feat/phase1-plan3` (from `master` @ `616c687`).
 - **Task 3** — `parse_sysdig_batch` (vectorised twin of `parse_sysdig_line`, which stays as the test oracle), `iter_merged_batches` (holds each tid's trailing entry across batches and capture files), `iter_local` writes `<session>.part-NNNNN.parquet` through `write_trace_part`; `trace_event_files`; config `ingest_batch_lines`; SPEC §5.1 footnote (local `event_idx` = merged stream order). Two existing local tests changed from global-timestamp-sort to stream-order semantics (accepted: rotated capture files are time-sequential, sysdig output is time-ordered). Orchestrator tweak: field-shape check counts tabs instead of splitting every line into 9 strings. 440 passed, 2 xfailed.
 - **Task 4** — `write_store` (two-pass, per-trace into `open_memmap`; same layout and content hash as `save_store(build_store())`), `link_store` for datasets with identical trace sets, `cap_windows → (df, caps)` + `w=<w>.caps.parquet`, `load_windows(dataset=)` used by workers. Orchestrator follow-up (same OpenCode session): `make_windows` first version still built ~21 Python lists with one object per window (>10 GB for E3's ~1.8e7 pre-cap local windows) — now one polars frame per sequence from numpy arrays via `window_positions_array`; dropped use of numpy's private `_mmap`. Real data: E2 window counts 49,212 / 18,312 / 8,867 / 4,395 and store hash `e39e07ad…` unchanged; `stale_windows(E2)` all False, so M2a results stay valid. 448 passed, 2 xfailed.
 - **Task 5** — `merge_alarms` (vectorised cum-max per `(trace_id, tid)`), `false_alarms_per_hour` (10-min epoch blocks, hours × cap coverage, block bootstrap via `bootstrap_ratio`), `RunContext.caps`, four `fa_per_hour_*` result keys. Accepted rulings: zero total hours → null; FA bootstrap unit `(trace, block)`. Orchestrator fix (Task 4 gap found in review): `cap_windows` now caps per `(dataset, session_id, split)` and `caps` carries `dataset`, because L3's datasets share sessions — capping per session across the whole window file would have shared one cap among them; identical results for E1–E3 (one dataset per session). FA coverage joins caps of the run's dataset only (`test_runner_fa_coverage_from_own_dataset_caps`, `test_cap_is_per_dataset`). E2 windows regenerated: counts unchanged, `stale_windows` all False. 457 passed, 2 xfailed.
+- **Task 6** — `hids/report/ranks.py` (`group_ranks`, `rank_matrix`, `top_k_models`, `best_config`), config `top_k_models`. Accepted as delivered. Its full-suite run exposed a Task 5 defect: `fa_per_hour_at_fpr_ci_high` differed between identical runs (e2e `test_smoke_reproducible`) because block order out of `group_by`/join is unstable and the bootstrap resamples by position — fixed by sorting blocks, pinned by `test_fa_per_hour_ci_independent_of_row_order` (fails 3/3 without the sort). Separate `fix(bench)` commit.
 
 ## Needs your eyes
