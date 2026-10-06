@@ -21,6 +21,9 @@ def write_leaderboards(runs: pl.DataFrame, out_dir: Path) -> list[Path]:
         best_low = g["pr_auc_ci_low"][0]
         tied = [True] + [h is not None and best_low is not None and h >= best_low
                          for h in g["pr_auc_ci_high"].to_list()[1:]]
+        if "leak_flag" in g.columns:
+            g = g.with_columns(leak_marker=pl.when(pl.col("leak_flag"))
+                               .then(pl.lit("⚠")).otherwise(pl.lit("")))
         (g.with_columns(tied_with_best=pl.Series(tied, dtype=pl.Boolean))
           .write_csv(path))
         written.append(path)

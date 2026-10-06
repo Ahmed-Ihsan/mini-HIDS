@@ -52,3 +52,12 @@ def test_tied_with_best_null_cis(tmp_path):
     write_leaderboards(_runs(rows), tmp_path)
     lb = pl.read_csv(tmp_path / "E2__adfa__tabular__w100__F1.csv")
     assert lb["tied_with_best"].to_list() == [True, False]
+
+
+def test_leaderboard_leak_marker(tmp_path):
+    rows = [_row(pr_auc=0.9, model="leaky"), _row(pr_auc=0.5, model="unset"),
+            _row(pr_auc=0.3, model="clean")]
+    rows[0]["leak_flag"] = True
+    write_leaderboards(_runs(rows), tmp_path)
+    lb = pl.read_csv(tmp_path / "E2__adfa__tabular__w100__F1.csv")
+    assert lb["leak_marker"].to_list() == ["⚠", "", ""]

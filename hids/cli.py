@@ -28,6 +28,7 @@ from hids.lineage import (caps_file, splits_file, splits_lineage_file, splits_st
                           stale_windows, store_dir, windows_file, windows_lineage_file)
 from hids.models.registry import REGISTRY
 from hids.paths import Paths
+from hids.report.html import write_rank_matrix, write_report
 from hids.report.leaderboard import write_leaderboards
 from hids.report.ranks import top_k_models
 
@@ -292,6 +293,8 @@ def _cmd_report(a, paths, cfg) -> int:
     runs = compact_results(paths)
     for f in write_leaderboards(runs, paths.reports / "leaderboards"):
         print(f)
+    print(write_rank_matrix(runs, paths.reports / "rank_matrix.csv"))
+    print(write_report(paths, runs))
     return 0
 
 
