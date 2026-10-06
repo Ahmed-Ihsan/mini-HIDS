@@ -1,8 +1,9 @@
 import numpy as np
 import polars as pl
+import pytest
 
 import hids.bench.leakage as leakage
-from hids.bench.leakage import l1_fold_scores, l2_table, l3_runs, l3_table
+from hids.bench.leakage import l1_fold_scores, l2_table, l3_runs, l3_table, l4_table
 from hids.bench.provenance import RunSpec
 from hids.bench.runner import (RESULT_KEYS, RESULT_SCHEMA, atomic_write_parquet,
                                compact_results, run_batch)
@@ -235,3 +236,62 @@ def test_l3_table_fpr(tmp_path):
     assert summary.columns == ["model", "modality", "fpr_max", "fpr_median"]
     assert summary["model"].to_list() == ["seq_stide"]
     assert summary["fpr_max"][0] == 0.5 and summary["fpr_median"][0] == 0.375
+
+
+def test_l4_delta_and_l1_join():
+    runs = _runs([
+        _e3_row("t1", "m1", "tabular", "F5", 250, 0.95),
+        _e3_row("t2", "m1", "tabular", "F5", 100, 0.90),
+        _e3_row("t3", "m1", "tabular", "F5", 100, 0.99, status="failed"),
+        _e3_row("t4", "m1", "tabular", "F1", 100, 0.80),
+        _e3_row("t5", "m1", "tabular", "F2", 100, 0.85),
+        _e3_row("s1", "m2", "sequence", "F5", 100, 0.70),
+        _e3_row("s2", "m2", "sequence", "F5", 250, 0.70),
+        _e3_row("s3", "m2", "sequence", "F4", 100, 0.70),
+        _e3_row("s4", "m2", "sequence", "F3", 100, 0.70),
+    ])
+    l1 = pl.DataFrame(
+        {"feature_set": ["F5", "F5", "F5", "F5", "F1"],
+         "window_size": [100, 100, 100, 250, 250],
+         "fold": [0, 1, None, None, None],
+         "balanced_accuracy": [0.60, 0.80, 0.70, 0.90, 0.55],
+         "roc_auc": [0.60, 0.80, 0.70, 0.90, 0.55]},
+        schema={"feature_set": pl.String, "window_size": pl.Int64, "fold": pl.Int64,
+                "balanced_accuracy": pl.Float64, "roc_auc": pl.Float64})
+    table = l4_table(runs, l1)
+    assert table.columns == ["model", "modality", "best_f5_pr_auc", "best_f5_window",
+                             "best_other_pr_auc", "best_other_feature_set", "delta",
+                             "f5_l1_roc_auc"]
+    assert table["model"].to_list() == ["m1", "m2"]  # sorted by model
+    got = {r["model"]: r for r in table.iter_rows(named=True)}
+    assert got["m1"]["modality"] == "tabular"
+    assert got["m1"]["best_f5_pr_auc"] == 0.95   # the failed F5 run is ignored
+    assert got["m1"]["best_f5_window"] == 250
+    assert got["m1"]["best_other_feature_set"] == "F2"
+    assert got["m1"]["best_other_pr_auc"] == 0.85
+    assert got["m1"]["delta"] == pytest.approx(0.10)
+    assert got["m1"]["f5_l1_roc_auc"] == 0.90    # mean row (fold null) at w=250
+    assert got["m2"]["modality"] == "sequence"
+    assert got["m2"]["best_f5_window"] == 100    # pr_auc tie: smaller window wins
+    assert got["m2"]["best_other_feature_set"] == "F3"  # tie: smaller name wins
+    assert got["m2"]["delta"] == 0.0
+    assert got["m2"]["f5_l1_roc_auc"] == 0.70    # fold rows are not read
+
+
+def test_l4_without_l1():
+    runs = _runs([_e3_row("t1", "m1", "tabular", "F5", 100, 0.9)])
+    table = l4_table(runs, None)
+    assert table.height == 1
+    assert table["f5_l1_roc_auc"].dtype == pl.Float64
+    assert table["f5_l1_roc_auc"].to_list() == [None]
+
+
+def test_l4_skips_models_without_f5():
+    runs = _runs([
+        _e3_row("a", "no_f5", "tabular", "F1", 100, 0.9),
+        _e3_row("b", "failed_f5", "tabular", "F5", 100, 0.9, status="failed"),
+        _e3_row("c", "null_pr_f5", "tabular", "F5", 100, None),
+        _e3_row("d", "has_f5", "tabular", "F5", 100, 0.7),
+    ])
+    table = l4_table(runs, None)
+    assert table["model"].to_list() == ["has_f5"]

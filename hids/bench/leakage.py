@@ -5,6 +5,8 @@ set, window size, seed); the control ROC-AUC becomes the host-leak score.
 L1 measures how separable local and LID-DS normal windows are by host origin alone.
 L3 reruns the per-modality top-k E3 models once per held-out local session and
 reports the FPR at tau_fpr on the held-out session's test windows.
+L4 compares each model's best F5 result against its best F1-F4 result in E3,
+next to F5's L1 separability.
 """
 from __future__ import annotations
 
@@ -25,7 +27,7 @@ from hids.features.store import SequenceStore, load_store, window_ts
 from hids.features.windows import load_windows, window_codes
 from hids.lineage import store_dir, windows_file
 from hids.paths import Paths
-from hids.report.ranks import best_config, top_k_models
+from hids.report.ranks import best_config, best_run, top_k_models
 
 _L2_KEY = ["dataset", "model", "feature_set", "window_size", "seed"]
 
@@ -40,6 +42,13 @@ L3_SUMMARY_FILE = Path("leakage") / "l3_summary.parquet"
 _L3_SCHEMA = {"model": pl.String, "modality": pl.String, "feature_set": pl.String,
               "window_size": pl.Int64, "held_out_session": pl.String,
               "n_windows": pl.Int64, "fpr": pl.Float64}
+
+L4_FILE = Path("leakage") / "l4.parquet"
+
+_L4_SCHEMA = {"model": pl.String, "modality": pl.String, "best_f5_pr_auc": pl.Float64,
+              "best_f5_window": pl.Int64, "best_other_pr_auc": pl.Float64,
+              "best_other_feature_set": pl.String, "delta": pl.Float64,
+              "f5_l1_roc_auc": pl.Float64}
 
 
 def l2_table(runs: pl.DataFrame, cfg: Config) -> pl.DataFrame:
@@ -158,3 +167,34 @@ def l3_table(paths: Paths) -> tuple[pl.DataFrame, pl.DataFrame]:
                .agg(fpr_max=pl.col("fpr").max(), fpr_median=pl.col("fpr").median())
                .sort("model"))
     return per_run, summary
+
+
+def l4_table(runs: pl.DataFrame, l1: pl.DataFrame | None) -> pl.DataFrame:
+    """One row per E3 model with an ok F5 run: the best F5 PR-AUC against the best
+    F1-F4 PR-AUC (null when the model has no ok F1-F4 run), plus F5's L1 host
+    separability (the mean row's ROC-AUC) at the best F5 window size."""
+    rows = []
+    e3 = runs.filter(pl.col("experiment") == "E3")
+    for (model, modality), g in e3.group_by("model", "modality"):
+        best_f5 = best_run(g.filter(pl.col("feature_set") == "F5"))
+        if best_f5 is None:
+            continue
+        best_other = best_run(g.filter(pl.col("feature_set") != "F5"))
+        sep = None
+        if l1 is not None:
+            mean = l1.filter((pl.col("feature_set") == "F5")
+                             & (pl.col("window_size") == best_f5["window_size"])
+                             & pl.col("fold").is_null())
+            if not mean.is_empty():
+                sep = mean["roc_auc"][0]
+        rows.append({
+            "model": model, "modality": modality,
+            "best_f5_pr_auc": best_f5["pr_auc"],
+            "best_f5_window": best_f5["window_size"],
+            "best_other_pr_auc": None if best_other is None else best_other["pr_auc"],
+            "best_other_feature_set": (None if best_other is None
+                                       else best_other["feature_set"]),
+            "delta": (None if best_other is None
+                      else best_f5["pr_auc"] - best_other["pr_auc"]),
+            "f5_l1_roc_auc": sep})
+    return pl.DataFrame(rows, schema=_L4_SCHEMA).sort("model")

@@ -15,8 +15,8 @@ Branch: `feat/phase1-plan3` (from `master` @ `616c687`).
 | 8 L1 + shuffled-label self-test | committed | see log |
 | 9 E4 + alias map | committed | see log |
 | 10 L3 | committed | see log |
-| 11 L4 | in progress | |
-| 12 HTML report | queued | |
+| 11 L4 | committed | see log |
+| 12 HTML report | in progress | |
 | 13 Plan 3 e2e smoke | queued | |
 | 14 Sessions + E3/E3C/L1–L4 (M3) | blocked — LID-DS download, ≥ 5 sessions | |
 | 15 E4 + final report (M4) | blocked — E1 | |
@@ -33,5 +33,6 @@ Branch: `feat/phase1-plan3` (from `master` @ `616c687`).
 - **Task 8** — `l1_fold_scores` / `l1_table` (GroupKFold by trace, fold-local `build_features`, scaler by sparsity, balanced LR), `hids leak l1` → `results/leakage/l1.parquet` (mean rows have `fold = null`), config `l1_folds`. Planted marker → ROC-AUC 1.0; identical distributions → 0.5; train-only fitting checked by a `build_features` spy. Shuffled-label self-test on a new `big_ctx` fixture (302 test windows, prevalence 0.44): `sk_logreg_l2` and `pyod_iforest` within 0.1 of prevalence. OpenCode's manual CLI smoke caught a missing import in `l1_table` (fixed). 472 passed, 2 xfailed; suite wall-clock rose to ~9 min.
 - **Task 9** — `configs/syscall_alias_map.yaml` (34 entries), `load_alias_map` in `hids/config.py`, `assign_splits("E4")` (`lidds_to_adfa`, `adfa_to_lidds`; control excluded; disjoint), alias applied by `write_store` for E4 only, `--top-k` (E4: union of top-k per modality over E1+E2; `--models` overrides), SPEC §9.1 paragraph. OpenCode's error-path test caught `[] or list(REGISTRY)` swallowing an empty top-k selection (fixed). Accepted as delivered. 477 passed, 2 xfailed.
 - **Task 10** — `assign_splits("L3")` (dataset `l3_<session_id>` per local session; held-out → test; rest train/val by renormalised ratio; LID-DS train/val normal+attack shared; < 3 sessions → `InsufficientSessions`), `order_by_cost` factored out of `plan_runs`, `l3_runs`, `l3_table` + `hids leak l3` (`l3.parquet`, `l3_summary.parquet`), `bench plan|run --experiment L3 [--top-k]`. Important fix by OpenCode found while verifying store linking: `_cmd_window` passed the full split table to `make_windows`, which keys split/role by `trace_id` only — wrong for L3, where every dataset shares traces; now each dataset's windows use its own split rows (E1–E4 unchanged: their datasets never share traces). CLI test plans exactly n_sessions × selected models and checks 1 real store + 4 links. 484 passed, 2 xfailed.
+- **Task 11** — `l4_table` (best F5 vs best F1–F4 PR-AUC per E3 model, delta, F5's L1 mean ROC-AUC at the best F5 window), `hids leak l4` → `l4.parquet`, CLI test. Orchestrator tweak: OpenCode's local `_best` duplicated `ranks.best_config`'s tie-break rule; both now use `ranks.best_run`. 488 passed, 2 xfailed (targeted tests re-run after the refactor).
 
 ## Needs your eyes

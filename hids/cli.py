@@ -10,8 +10,8 @@ from pathlib import Path
 import polars as pl
 
 import hids
-from hids.bench.leakage import (L1_FILE, L3_FILE, L3_SUMMARY_FILE, l1_table, l2_table,
-                                l3_runs, l3_table)
+from hids.bench.leakage import (L1_FILE, L3_FILE, L3_SUMMARY_FILE, L4_FILE, l1_table,
+                                l2_table, l3_runs, l3_table, l4_table)
 from hids.bench.provenance import code_version, data_fingerprint, plan_runs, save_plan
 from hids.bench.runner import L2_FILE, atomic_write_parquet, compact_results
 from hids.bench.scheduler import run_parallel
@@ -278,6 +278,13 @@ def _cmd_leak(a, paths, cfg) -> int:
         atomic_write_parquet(summary, paths.results / L3_SUMMARY_FILE)
         print(summary)
         return 0
+    if a.action == "l4":
+        l1_file = paths.results / L1_FILE
+        l1 = pl.read_parquet(l1_file) if l1_file.exists() else None
+        table = l4_table(compact_results(paths), l1)
+        atomic_write_parquet(table, paths.results / L4_FILE)
+        print(table)
+        return 0
     raise ValueError(f"unknown leak check {a.action!r}")
 
 
@@ -358,7 +365,7 @@ def build_parser() -> argparse.ArgumentParser:
     cv.add_argument("session", help="session name under data/raw/local/, e.g. session_001")
     cv.set_defaults(fn=_cmd_collect_validate)
     lk = sub.add_parser("leak")
-    lk.add_argument("action", choices=["l1", "l2", "l3"])
+    lk.add_argument("action", choices=["l1", "l2", "l3", "l4"])
     lk.set_defaults(fn=_cmd_leak)
     sub.add_parser("report").set_defaults(fn=_cmd_report)
     return p

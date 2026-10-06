@@ -35,10 +35,15 @@ def top_k_models(runs: pl.DataFrame, experiments: list[str], k: int) -> dict[str
     return out
 
 
-def best_config(runs: pl.DataFrame, experiment: str, model: str) -> tuple[str, int] | None:
-    ok = _ok(runs).filter(pl.col("experiment") == experiment, pl.col("model") == model)
+def best_run(runs: pl.DataFrame) -> dict | None:
+    """The best ok run: higher pr_auc, then smaller window_size, then feature_set name."""
+    ok = _ok(runs)
     if ok.is_empty():
         return None
-    row = (ok.sort(["pr_auc", "window_size", "feature_set"], descending=[True, False, False])
-           .row(0, named=True))
-    return row["feature_set"], row["window_size"]
+    return (ok.sort(["pr_auc", "window_size", "feature_set"], descending=[True, False, False])
+            .row(0, named=True))
+
+
+def best_config(runs: pl.DataFrame, experiment: str, model: str) -> tuple[str, int] | None:
+    row = best_run(runs.filter(pl.col("experiment") == experiment, pl.col("model") == model))
+    return None if row is None else (row["feature_set"], row["window_size"])

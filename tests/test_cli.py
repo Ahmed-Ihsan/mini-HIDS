@@ -1,10 +1,11 @@
 import numpy as np
 import polars as pl
+import pytest
 
 from hids.cli import main
 from hids.config import load_config
 from hids.datasets.ingest import ingest_source
-from hids.bench.runner import RESULT_SCHEMA
+from hids.bench.runner import RESULT_SCHEMA, atomic_write_parquet
 from hids.features.store import Seq, SequenceStore, load_store, save_store
 from hids.lineage import stale_windows, store_dir
 from hids.models.registry import REGISTRY
@@ -120,6 +121,37 @@ def test_l3_plan_without_results_errors(tmp_path, monkeypatch, capsys):
     err = capsys.readouterr().err
     assert code == 1
     assert "E3" in err
+
+
+def _l4_runs():
+    """Compacted E3 results: one stide F5 run beating its own F4 run."""
+    rows = []
+    for fs, pr in (("F5", 0.9), ("F4", 0.6)):
+        r = dict.fromkeys(RESULT_SCHEMA)
+        r.update(run_id=f"E3-seq_stide-{fs}", experiment="E3", dataset="e3",
+                 model="seq_stide", modality="sequence", feature_set=fs,
+                 window_size=100, seed=42, status="ok", pr_auc=pr)
+        rows.append(r)
+    return pl.DataFrame(rows, schema=RESULT_SCHEMA)
+
+
+def test_leak_l4_writes_table(tmp_path, monkeypatch, capsys):
+    p = Paths(tmp_path)
+    atomic_write_parquet(pl.DataFrame(
+        {"feature_set": ["F5"], "window_size": [100], "fold": [None],
+         "balanced_accuracy": [0.8], "roc_auc": [0.86]}),
+        p.results / "leakage" / "l1.parquet")
+    monkeypatch.setattr("hids.cli.compact_results", lambda paths: _l4_runs())
+    capsys.readouterr()
+    assert main(["--root", str(tmp_path), "leak", "l4"]) == 0
+    assert "seq_stide" in capsys.readouterr().out
+    out = pl.read_parquet(p.results / "leakage" / "l4.parquet")
+    assert out.columns == ["model", "modality", "best_f5_pr_auc", "best_f5_window",
+                           "best_other_pr_auc", "best_other_feature_set", "delta",
+                           "f5_l1_roc_auc"]
+    row = out.row(0, named=True)
+    assert row["best_f5_pr_auc"] == 0.9 and row["best_other_feature_set"] == "F4"
+    assert row["delta"] == pytest.approx(0.3) and row["f5_l1_roc_auc"] == 0.86
 
 
 def test_bench_run_refuses_dirty(tmp_path, monkeypatch, capsys):
