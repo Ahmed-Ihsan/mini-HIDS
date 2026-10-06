@@ -6,8 +6,8 @@ from polars.testing import assert_frame_equal
 from hids.config import load_config
 from hids.features.store import Seq, SequenceStore, build_store
 from hids.features.windows import (_SCHEMA, cap_windows, load_windows, make_windows,
-                                   save_windows, window_codes, window_positions,
-                                   window_positions_array)
+                                   relabel_control, save_windows, window_codes,
+                                   window_positions, window_positions_array)
 from hids.lineage import windows_file
 from hids.paths import Paths
 from tests.features.test_store import ev, events
@@ -236,6 +236,23 @@ def test_cap_is_per_split():
                        "split": ["train"] * 6 + ["val"] * 6})
     out, _ = cap_windows(df, 4, 1)
     assert out.group_by("split").len().sort("split")["len"].to_list() == [4, 4]
+
+
+def test_relabel_control():
+    sp = splits([("T1", "test", "attack", "d"), ("T2", "train", "normal", "d"),
+                 ("T3", "val", "control", "d")])
+    w = make_windows(store(), sp, 4, CFG)
+    before = w["label"].to_list()
+    out = relabel_control(w)
+    att = out.filter(pl.col("role") == "attack")
+    assert att.height == w.filter(pl.col("role") == "attack").height
+    assert (att["label"] == 1).all()
+    assert (att["attack_type"] == "control").all()
+    assert (att["label_source"] == "control").all()
+    # non-attack rows (normals and control-pool rows still labeled normal) untouched
+    assert out.filter(pl.col("role") != "attack").equals(w.filter(pl.col("role") != "attack"))
+    assert out.columns == w.columns
+    assert w["label"].to_list() == before  # input frame unchanged
 
 
 def test_window_codes_are_views_and_save_load(tmp_path):

@@ -54,7 +54,7 @@ RESULT_KEYS = (
     "ttd_calls_median_at_fpr", "ttd_calls_p90_at_fpr", "ttd_s_median_at_f1",
     "ttd_s_p90_at_f1", "ttd_calls_median_at_f1", "ttd_calls_p90_at_f1",
     "fa_per_hour_at_fpr", "fa_per_hour_at_f1", "fa_per_hour_at_fpr_ci_low",
-    "fa_per_hour_at_fpr_ci_high",
+    "fa_per_hour_at_fpr_ci_high", "host_leak_score", "leak_flag",
     "code_version", "is_dirty", "data_fingerprint", "lib_versions", "started_at",
     "finished_at")
 
@@ -70,7 +70,7 @@ RESULT_SCHEMA.update({k: _I for k in ("window_size", "seed", "attempt", "n_train
                                       "fn_at_fpr", "tp_at_f1", "fp_at_f1", "tn_at_f1",
                                       "fn_at_f1")})
 RESULT_SCHEMA.update({k: _B for k in ("degenerate_scores", "class_weight_used",
-                                      "train_cap_applied", "is_dirty")})
+                                      "train_cap_applied", "is_dirty", "leak_flag")})
 
 
 @dataclass
@@ -424,6 +424,19 @@ def _aligned(f: Path) -> pl.DataFrame:
                       for k in RESULT_KEYS])
 
 
+L2_FILE = Path("leakage") / "l2.parquet"
+
+
+def _fill_leak(df: pl.DataFrame, l2: pl.DataFrame) -> pl.DataFrame:
+    """Left-join host_leak_score/leak_flag from l2.parquet by run_id; rows without an
+    L2 row keep the null written by the runner."""
+    cols = df.columns
+    return (df.drop("host_leak_score", "leak_flag")
+            .join(l2.select("run_id", "host_leak_score", "leak_flag"),
+                  on="run_id", how="left")
+            .select(cols))
+
+
 def compact_results(paths: Paths) -> pl.DataFrame:
     """Latest row per configuration (by finished_at, ties -> last file in sorted order) goes
     to runs.parquet; superseded rows go to runs_history.parquet."""
@@ -439,6 +452,10 @@ def compact_results(paths: Paths) -> pl.DataFrame:
             .with_columns(_last=pl.col("_r") == pl.col("_r").max().over(CONFIG_KEY)))
     latest = allr.filter(pl.col("_last")).sort("_i").drop("_i", "_r", "_last")
     history = allr.filter(~pl.col("_last")).sort("_i").drop("_i", "_r", "_last")
+    l2_file = paths.results / L2_FILE
+    if l2_file.exists():
+        l2 = pl.read_parquet(l2_file)
+        latest, history = _fill_leak(latest, l2), _fill_leak(history, l2)
     atomic_write_parquet(latest, paths.results / "runs.parquet")
     atomic_write_parquet(history, paths.results / "runs_history.parquet")
     return latest

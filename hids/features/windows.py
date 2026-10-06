@@ -99,6 +99,19 @@ def make_windows(store: SequenceStore, splits: pl.DataFrame, w: int, cfg) -> pl.
     return pl.concat(frames, how="vertical")
 
 
+def relabel_control(windows: pl.DataFrame) -> pl.DataFrame:
+    """Control rerun (L2): windows whose trace stands in as the attack class (LID-DS
+    control-pool normals in the E3C split) get label 1 with a control label source."""
+    attack = pl.col("role") == "attack"
+    return windows.with_columns(
+        pl.when(attack).then(pl.lit(1, dtype=pl.Int8)).otherwise(pl.col("label"))
+        .alias("label"),
+        pl.when(attack).then(pl.lit("control", dtype=pl.String))
+        .otherwise(pl.col("attack_type")).alias("attack_type"),
+        pl.when(attack).then(pl.lit("control", dtype=pl.String))
+        .otherwise(pl.col("label_source")).alias("label_source"))
+
+
 def cap_windows(windows: pl.DataFrame, max_per_session: int,
                 seed: int) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Downsample local windows to max_per_session per (dataset, session_id, split);

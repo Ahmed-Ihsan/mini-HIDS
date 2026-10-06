@@ -143,7 +143,7 @@ def split_adfa(t: pl.DataFrame, cfg: Config) -> pl.DataFrame:
     return _frame(rows)
 
 
-def assign_splits(traces: pl.DataFrame, experiment: Literal["E1", "E2", "E3"],
+def assign_splits(traces: pl.DataFrame, experiment: Literal["E1", "E2", "E3", "E3C"],
                   cfg: Config) -> pl.DataFrame:
     if experiment == "E1":
         out = split_lidds(traces, cfg).filter(pl.col("role") != "control")
@@ -151,9 +151,16 @@ def assign_splits(traces: pl.DataFrame, experiment: Literal["E1", "E2", "E3"],
         out = out.join(scen, on="trace_id", how="left")
     elif experiment == "E2":
         out = split_adfa(traces, cfg).with_columns(dataset=pl.lit("adfa"))
-    elif experiment == "E3":
+    elif experiment in ("E3", "E3C"):
         out = pl.concat([split_local(traces, cfg), split_lidds(traces, cfg)]).with_columns(
             dataset=pl.lit("e3"))
+        if experiment == "E3C":
+            # the control rerun: LID-DS attacks removed, control-pool normals stand in
+            # as the attack class (the runner reads roles normal/attack only)
+            out = (out.filter(pl.col("role") != "attack")
+                   .with_columns(role=pl.when(pl.col("role") == "control")
+                                 .then(pl.lit("attack", dtype=pl.String))
+                                 .otherwise(pl.col("role"))))
     else:
         raise ValueError(f"unknown experiment {experiment!r}")
     return out.select("trace_id", "split", "role", "dataset").sort("trace_id")

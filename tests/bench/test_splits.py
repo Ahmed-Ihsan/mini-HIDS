@@ -182,6 +182,24 @@ def test_e1_excludes_control_e3_includes():
     assert e3["trace_id"].is_unique().all()
 
 
+def test_e3c_split_replaces_attacks_with_controls():
+    t, c = full_table(), cfg()
+    e3 = assign_splits(t, "E3", c)
+    e3c = assign_splits(t, "E3C", c)
+    assert set(e3c["dataset"]) == {"e3"}
+    assert e3c.columns == ["trace_id", "split", "role", "dataset"]
+    lidds_attacks = set(t.filter((pl.col("source") == "lidds")
+                                 & (pl.col("kind") == "attack"))["trace_id"])
+    assert not set(e3c["trace_id"]) & lidds_attacks
+    controls = set(split_lidds(t, c).filter(pl.col("role") == "control")["trace_id"])
+    got = dict(zip(e3c["trace_id"], e3c["role"]))
+    assert all(got[i] == "attack" for i in controls)
+    assert "control" not in e3c["role"].to_list()
+    # local and normal-pool rows identical to E3, which keeps its control rows
+    assert e3c.filter(pl.col("role") == "normal").sort("trace_id").equals(
+        e3.filter(pl.col("role") == "normal").sort("trace_id"))
+
+
 def test_e2_adfa_and_sorted():
     e2 = assign_splits(full_table(), "E2", cfg())
     assert set(e2["dataset"]) == {"adfa"}

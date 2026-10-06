@@ -10,8 +10,9 @@ from pathlib import Path
 import polars as pl
 
 import hids
+from hids.bench.leakage import l2_table
 from hids.bench.provenance import code_version, data_fingerprint, plan_runs, save_plan
-from hids.bench.runner import compact_results
+from hids.bench.runner import L2_FILE, atomic_write_parquet, compact_results
 from hids.bench.scheduler import run_parallel
 from hids.bench.splits import assign_splits, load_splits, save_splits
 from hids.bench.worker import JobContext
@@ -21,17 +22,18 @@ from hids.datasets.adfa import verify_adfa
 from hids.datasets.ingest import IngestFailed, ingest_source
 from hids.datasets.lidds import verify_lidds
 from hids.features.store import SequenceStore, link_store, load_store, write_store
-from hids.features.windows import cap_windows, make_windows, save_windows
+from hids.features.windows import cap_windows, make_windows, relabel_control, save_windows
 from hids.lineage import (caps_file, splits_file, splits_lineage_file, splits_stale,
                           stale_windows, store_dir, windows_file, windows_lineage_file)
 from hids.models.registry import REGISTRY
 from hids.paths import Paths
 from hids.report.leaderboard import write_leaderboards
 
-EXPERIMENTS = ["E1", "E2", "E3"]
+EXPERIMENTS = ["E1", "E2", "E3", "E3C"]
 DEFAULT_FEATURE_SETS = {"E1": ["F1", "F2", "F3", "F4", "F5"],
                         "E2": ["F1", "F2", "F3", "F4"],
-                        "E3": ["F1", "F2", "F3", "F4", "F5"]}
+                        "E3": ["F1", "F2", "F3", "F4", "F5"],
+                        "E3C": ["F1", "F2", "F3", "F4", "F5"]}
 
 
 def _csv(s: str | None, cast=str) -> list | None:
@@ -102,7 +104,10 @@ def _cmd_window(a, paths, cfg) -> int:
         for w in sizes:
             parts[w].append(make_windows(stores[dataset], splits, w, cfg))
     for w in sizes:
-        df, caps = cap_windows(pl.concat(parts[w]), cfg.max_windows_per_session, cfg.seed)
+        df = pl.concat(parts[w])
+        if a.experiment == "E3C":  # control-pool stand-ins become the attack class
+            df = relabel_control(df)
+        df, caps = cap_windows(df, cfg.max_windows_per_session, cfg.seed)
         save_windows(paths, a.experiment, w, df, store_hashes)
         caps.write_parquet(caps_file(paths, a.experiment, w))
         print(f"w={w}: {df.height} windows")
@@ -205,6 +210,16 @@ def _cmd_bench(a, paths, cfg) -> int:
     return 0
 
 
+def _cmd_leak(a, paths, cfg) -> int:
+    if a.action == "l2":
+        table = l2_table(compact_results(paths), cfg)
+        atomic_write_parquet(table, paths.results / L2_FILE)
+        compact_results(paths)  # re-compact so host_leak_score/leak_flag reach runs.parquet
+        print(f"{int(table['leak_flag'].sum())}/{table.height}")
+        return 0
+    raise ValueError(f"unknown leak check {a.action!r}")
+
+
 def _cmd_report(a, paths, cfg) -> int:
     runs = compact_results(paths)
     for f in write_leaderboards(runs, paths.reports / "leaderboards"):
@@ -280,6 +295,9 @@ def build_parser() -> argparse.ArgumentParser:
     cv = csub.add_parser("validate")
     cv.add_argument("session", help="session name under data/raw/local/, e.g. session_001")
     cv.set_defaults(fn=_cmd_collect_validate)
+    lk = sub.add_parser("leak")
+    lk.add_argument("action", choices=["l2"])
+    lk.set_defaults(fn=_cmd_leak)
     sub.add_parser("report").set_defaults(fn=_cmd_report)
     return p
 
