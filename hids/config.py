@@ -54,6 +54,12 @@ class Config:
     non_syscall_events: frozenset[str]
 
 
+def load_alias_map(path: Path | None = None) -> dict[str, str]:
+    """i386/legacy syscall names mapped to x86_64 names; applied only by E4 (ADR-0005)."""
+    path = Path(path) if path is not None else CONFIGS_DIR / "syscall_alias_map.yaml"
+    return {str(k): str(v) for k, v in yaml.safe_load(path.read_text()).items()}
+
+
 def load_config(path: Path | None = None, **overrides) -> Config:
     path = Path(path) if path is not None else CONFIGS_DIR / "benchmark.yaml"
     data = yaml.safe_load(path.read_text())

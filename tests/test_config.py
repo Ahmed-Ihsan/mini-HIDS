@@ -1,4 +1,6 @@
-from hids.config import load_config
+import csv
+
+from hids.config import CONFIGS_DIR, load_alias_map, load_config
 import pytest
 
 
@@ -22,3 +24,12 @@ def test_override():
 def test_unknown_override():
     with pytest.raises(TypeError):
         load_config(bogus=1)
+
+
+def test_alias_keys_are_i386_names():
+    alias = load_alias_map()
+    names = {r["name"] for r in csv.DictReader((CONFIGS_DIR / "syscalls_i386.csv").open())}
+    assert alias
+    for k, v in alias.items():
+        assert k in names or k in ("open", "waitpid"), k
+        assert v not in alias, v

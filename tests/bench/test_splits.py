@@ -200,6 +200,34 @@ def test_e3c_split_replaces_attacks_with_controls():
         e3.filter(pl.col("role") == "normal").sort("trace_id"))
 
 
+def test_e4_split_directions():
+    t, c = full_table(), cfg()
+    e4 = assign_splits(t, "E4", c)
+    assert e4.columns == ["trace_id", "split", "role", "dataset"]
+    assert set(e4["dataset"]) == {"lidds_to_adfa", "adfa_to_lidds"}
+    assert e4["trace_id"].is_unique().all()
+    assert "control" not in e4["role"].to_list()
+    fwd = e4.filter(pl.col("dataset") == "lidds_to_adfa")
+    bwd = e4.filter(pl.col("dataset") == "adfa_to_lidds")
+    assert not set(fwd["trace_id"]) & set(bwd["trace_id"])
+    ld = split_lidds(t, c).filter(pl.col("role") != "control")
+    ad = split_adfa(t, c)
+
+    def m(df, *cols):
+        return set(zip(df["trace_id"], *(df[c] for c in cols)))
+
+    assert m(fwd, "split", "role") == m(ld.filter(pl.col("split").is_in(["train", "val"])),
+                                        "split", "role") \
+        | m(ad.filter(pl.col("split") == "test"), "split", "role")
+    assert m(bwd, "split", "role") == m(ad.filter(pl.col("split").is_in(["train", "val"])),
+                                        "split", "role") \
+        | m(ld.filter(pl.col("split") == "test"), "split", "role")
+    assert set(fwd.filter(pl.col("split") != "test")["trace_id"].str.slice(0, 1)) == {"S"}
+    assert set(fwd.filter(pl.col("split") == "test")["trace_id"].str.slice(0, 1)) == {"v", "a"}
+    assert set(bwd.filter(pl.col("split") != "test")["trace_id"].str.slice(0, 1)) == {"t", "v", "a"}
+    assert set(bwd.filter(pl.col("split") == "test")["trace_id"].str.slice(0, 1)) == {"S"}
+
+
 def test_e2_adfa_and_sorted():
     e2 = assign_splits(full_table(), "E2", cfg())
     assert set(e2["dataset"]) == {"adfa"}

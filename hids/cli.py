@@ -17,7 +17,7 @@ from hids.bench.scheduler import run_parallel
 from hids.bench.splits import assign_splits, load_splits, save_splits
 from hids.bench.worker import JobContext
 from hids.collect.validate import main as validate_main
-from hids.config import Config, load_config
+from hids.config import Config, load_alias_map, load_config
 from hids.datasets.adfa import verify_adfa
 from hids.datasets.ingest import IngestFailed, ingest_source
 from hids.datasets.lidds import verify_lidds
@@ -28,12 +28,14 @@ from hids.lineage import (caps_file, splits_file, splits_lineage_file, splits_st
 from hids.models.registry import REGISTRY
 from hids.paths import Paths
 from hids.report.leaderboard import write_leaderboards
+from hids.report.ranks import top_k_models
 
-EXPERIMENTS = ["E1", "E2", "E3", "E3C"]
+EXPERIMENTS = ["E1", "E2", "E3", "E3C", "E4"]
 DEFAULT_FEATURE_SETS = {"E1": ["F1", "F2", "F3", "F4", "F5"],
                         "E2": ["F1", "F2", "F3", "F4"],
                         "E3": ["F1", "F2", "F3", "F4", "F5"],
-                        "E3C": ["F1", "F2", "F3", "F4", "F5"]}
+                        "E3C": ["F1", "F2", "F3", "F4", "F5"],
+                        "E4": ["F1", "F2", "F3", "F4"]}
 
 
 def _csv(s: str | None, cast=str) -> list | None:
@@ -99,7 +101,9 @@ def _cmd_window(a, paths, cfg) -> int:
             store_hashes[dataset] = store_hashes[twin]
             stores[dataset] = stores[twin]
         else:
-            store_hashes[dataset] = write_store(paths, ids_of[dataset], d_dir)
+            store_hashes[dataset] = write_store(
+                paths, ids_of[dataset], d_dir,
+                alias=load_alias_map() if a.experiment == "E4" else None)
             stores[dataset] = load_store(d_dir)
         for w in sizes:
             parts[w].append(make_windows(stores[dataset], splits, w, cfg))
@@ -125,9 +129,24 @@ def _timestamps_ok(paths: Paths, splits: pl.DataFrame) -> bool:
     return bool(sources.filter(pl.col("source").is_in(srcs))["timestamp_available"].all())
 
 
+def _selected_models(a, paths: Paths, cfg: Config) -> list[str] | None:
+    """Models for bench plan/run: explicit --models, else for E4 the per-modality top-k
+    by median rank over E1 and E2, else every registered model (None)."""
+    explicit = _csv(a.models)
+    if explicit:
+        return explicit
+    if a.experiment == "E4":
+        k = a.top_k if a.top_k is not None else cfg.top_k_models
+        top = top_k_models(compact_results(paths), ["E1", "E2"], k)
+        return sorted(set(top["tabular"]) | set(top["sequence"]))
+    return None
+
+
 def _bench_args(a, paths, cfg, splits, timestamps_ok=True):
     datasets = sorted(splits["dataset"].unique().to_list())
-    models = _csv(a.models) or list(REGISTRY)
+    models = _selected_models(a, paths, cfg)
+    if models is None:
+        models = list(REGISTRY)
     unknown = [m for m in models if m not in REGISTRY]
     if unknown:
         raise SystemExit(f"unknown model(s): {unknown}")
@@ -135,7 +154,7 @@ def _bench_args(a, paths, cfg, splits, timestamps_ok=True):
     fsets = _csv(a.feature_sets) or DEFAULT_FEATURE_SETS[a.experiment]
     reg = {m: REGISTRY[m] for m in models}
     return (plan_runs(a.experiment, datasets, reg, fsets, sizes, cfg.seed,
-                      timestamps_ok=timestamps_ok), sizes)
+                      timestamps_ok=timestamps_ok), sizes, models)
 
 
 def _fingerprints(paths: Paths, experiment: str, sizes: list[int]) -> dict[int, str]:
@@ -175,13 +194,20 @@ def _bench_status(a, paths: Paths) -> int:
 def _cmd_bench(a, paths, cfg) -> int:
     if a.action == "status":
         return _bench_status(a, paths)
+    if a.top_k is not None and a.experiment != "E4":
+        print("error: --top-k applies to experiment E4 only", file=sys.stderr)
+        return 1
     repo = Path(hids.__file__).resolve().parents[1]
     version, dirty = code_version(repo)
     if a.action == "run" and dirty and not a.allow_dirty:
         print("working tree is dirty; commit or pass --allow-dirty", file=sys.stderr)
         return 2
     splits = load_splits(paths, a.experiment)
-    runs, sizes = _bench_args(a, paths, cfg, splits, _timestamps_ok(paths, splits))
+    runs, sizes, models = _bench_args(a, paths, cfg, splits, _timestamps_ok(paths, splits))
+    if not models:
+        print("error: no ok E1/E2 runs to pick E4 models from; run E1 and E2 first",
+              file=sys.stderr)
+        return 1
     stale = [w for w in sizes if stale_windows(paths, a.experiment, w)]
     if stale:
         print(f"error: window file(s) for w={stale} are missing lineage or were not derived "
@@ -191,6 +217,8 @@ def _cmd_bench(a, paths, cfg) -> int:
     fingerprint = _fingerprints(paths, a.experiment, sizes)
     save_plan(paths, a.experiment, runs, REGISTRY, version, fingerprint)
     if a.action == "plan":
+        if a.experiment == "E4" and not _csv(a.models):
+            print("models: " + ", ".join(models))
         _print_plan(runs, a.verbose)
         return 0
     if a.only_fast:
@@ -284,6 +312,7 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--models")
     b.add_argument("--feature-sets")
     b.add_argument("--window-sizes")
+    b.add_argument("--top-k", type=int)
     b.add_argument("--workers", type=int)
     b.add_argument("--retry-failed", action="store_true")
     b.add_argument("--only-fast", action="store_true")

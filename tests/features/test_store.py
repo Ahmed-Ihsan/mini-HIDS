@@ -5,6 +5,7 @@ import numpy as np
 import polars as pl
 import pytest
 
+from hids.config import load_alias_map
 from hids.datasets.common import EVENT_SCHEMA, write_trace_events
 from hids.features.store import (build_store, link_store, load_store, save_store,
                                  window_ts, write_store)
@@ -129,6 +130,18 @@ def test_write_store_applies_alias(tmp_path):
     assert st.codebook == ["mmap", "read"]
     assert [st.codebook[c] for c in st.seqs[("A", 1)].codes] == ["mmap", "mmap", "read"]
     assert h != write_store(p, ids, tmp_path / "s2")
+
+
+def test_alias_map_passthrough_unmapped(tmp_path):
+    p = Paths(tmp_path)
+    rows = [ev("A", "lidds", 1, 0, "mmap2", 5), ev("A", "lidds", 1, 1, "socketcall", 6),
+            ev("A", "lidds", 1, 2, "ipc", 7), ev("A", "lidds", 1, 3, "read", 8)]
+    ids = persist(p, rows)
+    write_store(p, ids, tmp_path / "s", alias=load_alias_map())
+    st = load_store(tmp_path / "s")
+    assert st.codebook == ["ipc", "mmap", "read", "socketcall"]
+    assert [st.codebook[c] for c in st.seqs[("A", 1)].codes] == [
+        "mmap", "socketcall", "ipc", "read"]
 
 
 def test_link_store_and_resave(tmp_path, small_store):

@@ -1,0 +1,37 @@
+# Syscall alias map, applied only by cross-dataset experiment E4 (ADR-0005):
+# i386/legacy names -> x86_64 names. The multiplexers socketcall and ipc
+# deliberately stay unmapped; E1-E3 keep i386-only names distinct.
+mmap2: mmap
+_llseek: lseek
+stat64: stat
+lstat64: lstat
+fstat64: fstat
+fstatat64: newfstatat
+fcntl64: fcntl
+statfs64: statfs
+fstatfs64: fstatfs
+truncate64: truncate
+ftruncate64: ftruncate
+sendfile64: sendfile
+fadvise64_64: fadvise64
+ugetrlimit: getrlimit
+_newselect: select
+waitpid: wait4
+open: openat
+getuid32: getuid
+getgid32: getgid
+geteuid32: geteuid
+getegid32: getegid
+setuid32: setuid
+setgid32: setgid
+setreuid32: setreuid
+setregid32: setregid
+setresuid32: setresuid
+getresuid32: getresuid
+setresgid32: setresgid
+getresgid32: getresgid
+getgroups32: getgroups
+setgroups32: setgroups
+chown32: chown
+fchown32: fchown
+lchown32: lchown

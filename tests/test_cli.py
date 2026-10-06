@@ -4,6 +4,7 @@ import polars as pl
 from hids.cli import main
 from hids.config import load_config
 from hids.datasets.ingest import ingest_source
+from hids.bench.runner import RESULT_SCHEMA
 from hids.features.store import Seq, SequenceStore, load_store, save_store
 from hids.lineage import stale_windows, store_dir
 from hids.models.registry import REGISTRY
@@ -11,6 +12,58 @@ from hids.paths import Paths
 from tests.fixtures.adfa import make_adfa
 
 BENCH_MODELS = "sk_logreg_l2,seq_stide,sk_svc_rbf"  # fast, fast, slow — all cpu
+E4_PLAN_MODELS = {"sk_logreg_l2", "pyod_iforest", "seq_stide", "seq_tstide"}
+
+
+def _ranked_runs():
+    """Compacted E1/E2 results with known per-modality ranks at one (w, feature set)."""
+    tiers = {"tabular": [("sk_logreg_l2", 0.9), ("pyod_iforest", 0.8), ("sk_svc_rbf", 0.7)],
+             "sequence": [("seq_stide", 0.9), ("seq_tstide", 0.8), ("seq_hmm", 0.7)]}
+    rows = []
+    for experiment, dataset in (("E1", "lidds/S1"), ("E2", "adfa")):
+        for modality, ranked in tiers.items():
+            for model, pr_auc in ranked:
+                r = dict.fromkeys(RESULT_SCHEMA)
+                r.update(run_id=f"{experiment}-{model}", experiment=experiment,
+                         dataset=dataset, model=model, modality=modality,
+                         feature_set="F1", window_size=100, seed=42, status="ok",
+                         pr_auc=pr_auc)
+                rows.append(r)
+    return pl.DataFrame(rows, schema=RESULT_SCHEMA)
+
+
+def _e4_root(tmp_path, monkeypatch):
+    from tests.fixtures.synthetic import make_synthetic_raw
+    monkeypatch.setattr("hids.cli.code_version", lambda repo: ("abc", False))
+    make_synthetic_raw(tmp_path / "data/raw")
+    r = ["--root", str(tmp_path)]
+    assert main(r + ["ingest", "adfa"]) == 0
+    assert main(r + ["ingest", "lidds"]) == 0
+    assert main(r + ["split", "--experiment", "E4"]) == 0
+    return r
+
+
+def test_e4_plan_uses_top_k(tmp_path, monkeypatch, capsys):
+    r = _e4_root(tmp_path, monkeypatch)
+    assert main(r + ["window", "--experiment", "E4", "--window-sizes", "100"]) == 0
+    monkeypatch.setattr("hids.cli.compact_results", lambda paths: _ranked_runs())
+    capsys.readouterr()
+    code = main(r + ["bench", "plan", "--experiment", "E4", "--top-k", "2",
+                     "--window-sizes", "100"])
+    out = capsys.readouterr().out
+    assert code == 0
+    plan = pl.read_parquet(Paths(tmp_path).results / "plan" / "E4.parquet")
+    assert set(plan["model"]) == E4_PLAN_MODELS
+    assert f"models: {', '.join(sorted(E4_PLAN_MODELS))}" in out.splitlines()
+
+
+def test_e4_plan_without_results_errors(tmp_path, monkeypatch, capsys):
+    r = _e4_root(tmp_path, monkeypatch)
+    capsys.readouterr()
+    code = main(r + ["bench", "plan", "--experiment", "E4", "--window-sizes", "100"])
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "E1" in err and "E2" in err
 
 
 def test_bench_run_refuses_dirty(tmp_path, monkeypatch, capsys):

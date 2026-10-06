@@ -143,7 +143,8 @@ def split_adfa(t: pl.DataFrame, cfg: Config) -> pl.DataFrame:
     return _frame(rows)
 
 
-def assign_splits(traces: pl.DataFrame, experiment: Literal["E1", "E2", "E3", "E3C"],
+def assign_splits(traces: pl.DataFrame,
+                  experiment: Literal["E1", "E2", "E3", "E3C", "E4"],
                   cfg: Config) -> pl.DataFrame:
     if experiment == "E1":
         out = split_lidds(traces, cfg).filter(pl.col("role") != "control")
@@ -161,6 +162,21 @@ def assign_splits(traces: pl.DataFrame, experiment: Literal["E1", "E2", "E3", "E
                    .with_columns(role=pl.when(pl.col("role") == "control")
                                  .then(pl.lit("attack", dtype=pl.String))
                                  .otherwise(pl.col("role"))))
+    elif experiment == "E4":
+        # cross-dataset: train/val always come from the source dataset, test from the
+        # other one; control-pool recordings never take part
+        ld = split_lidds(traces, cfg).filter(pl.col("role") != "control")
+        ad = split_adfa(traces, cfg)
+        out = pl.concat([
+            ld.filter(pl.col("split").is_in(["train", "val"])).with_columns(
+                dataset=pl.lit("lidds_to_adfa")),
+            ad.filter(pl.col("split") == "test").with_columns(
+                dataset=pl.lit("lidds_to_adfa")),
+            ad.filter(pl.col("split").is_in(["train", "val"])).with_columns(
+                dataset=pl.lit("adfa_to_lidds")),
+            ld.filter(pl.col("split") == "test").with_columns(
+                dataset=pl.lit("adfa_to_lidds")),
+        ])
     else:
         raise ValueError(f"unknown experiment {experiment!r}")
     return out.select("trace_id", "split", "role", "dataset").sort("trace_id")

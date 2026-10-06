@@ -262,6 +262,8 @@ Classic HIDS scores:
 | E3 | local (normal) + LID-DS normal pool (normal) + LID-DS attacks (all scenarios pooled) | all | F1–F5 | all compatible |
 | E4 | LID-DS (pooled) → ADFA test; ADFA → LID-DS test; alias map applied | all | F1–F4 | top 10 per modality by median rank over E1 scenarios and E2 |
 
+E4 pools all LID-DS scenarios and crosses the two sources in both directions. `lidds_to_adfa` takes its train and val rows from LID-DS (train/val recordings of the normal pool and the attack recordings; the control pool is excluded) and tests on the ADFA test traces; `adfa_to_lidds` mirrors it, training on ADFA train/val and testing on the LID-DS test normal and attack recordings. No trace appears in both datasets. Stores built for E4 apply the alias map in `configs/syscall_alias_map.yaml` (i386/legacy syscall names → x86_64 names, ADR-0005); the multiplexers `socketcall` and `ipc` deliberately stay unmapped and fall through to features unchanged.
+
 ### 9.2 Leakage checks
 
 | ID | Procedure | Output |
