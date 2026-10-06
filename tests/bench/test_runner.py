@@ -1,5 +1,6 @@
 import numpy as np
 import polars as pl
+import pytest
 import torch
 from dataclasses import replace
 
@@ -329,3 +330,36 @@ def test_batch_size_found_through_pyod_adapter():
     assert _batch_size(det) == 8
     det, _ = make_detector(REGISTRY["sk_logreg_l2"], 0)
     assert _batch_size(det) is None
+
+
+def test_runner_reports_fa_keys(tiny_ctx_local, tiny_ctx):
+    e3 = RunSpec("E3", "e3", "seq_stide", "F4", 100, 42, "unsupervised", "sequence")
+    ctx = tiny_ctx_local
+    ctx.cfg = replace(ctx.cfg, bootstrap_resamples=50)
+    row, _ = execute_run(e3, ctx)
+    assert row["status"] == "ok"
+    # 2 test sessions x 1 window, each 30 min -> 2 alarms / 1.0 h
+    assert row["fa_per_hour_at_fpr"] == pytest.approx(2.0)
+    assert row["fa_per_hour_at_fpr_ci_low"] is not None
+    assert row["fa_per_hour_at_fpr_ci_high"] is not None
+    assert row["fa_per_hour_at_f1"] is not None
+    e2row, _ = execute_run(STIDE, tiny_ctx)
+    assert e2row["status"] == "ok"
+    assert e2row["fa_per_hour_at_fpr"] is None and e2row["fa_per_hour_at_f1"] is None
+    assert e2row["fa_per_hour_at_fpr_ci_low"] is None
+    assert e2row["fa_per_hour_at_fpr_ci_high"] is None
+
+
+def test_runner_fa_coverage_from_own_dataset_caps(tiny_ctx_local):
+    """Coverage comes from the run's dataset's test-split caps; another dataset's caps
+    row for the same session (L3 shares sessions across datasets) is ignored."""
+    spec = RunSpec("E3", "e3", "seq_stide", "F4", 100, 42, "unsupervised", "sequence")
+    ctx = tiny_ctx_local
+    ctx.cfg = replace(ctx.cfg, bootstrap_resamples=50)
+    ctx.caps = pl.DataFrame(
+        {"dataset": ["e3", "e3", "other", "e3"], "session_id": ["s6", "s7", "s6", "s0"],
+         "split": ["test", "test", "test", "train"], "pre_cap": [10, 10, 10, 10],
+         "kept": [5, 5, 1, 1]})
+    row, _ = execute_run(spec, ctx)
+    # 2 alarms over 2 sessions x 0.5 h x coverage 0.5
+    assert row["fa_per_hour_at_fpr"] == pytest.approx(4.0)

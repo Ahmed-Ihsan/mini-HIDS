@@ -4,7 +4,7 @@ import polars as pl
 import pytest
 from sklearn.metrics import average_precision_score, roc_auc_score
 
-from hids.bench.bootstrap import bootstrap_groups, grouped_bootstrap
+from hids.bench.bootstrap import bootstrap_groups, bootstrap_ratio, grouped_bootstrap
 
 
 def _roc_or_none(s, y):
@@ -65,3 +65,14 @@ def test_bootstrap_groups_local_blocks():
     })
     g = bootstrap_groups(test)
     assert g.tolist() == ["lidds:S1:a", "s1|9", "s1|1000", "s1|2"]
+
+
+def test_bootstrap_ratio_brackets_point():
+    num = np.array([3.0, 0.0])
+    den = np.array([0.5, 0.5])
+    point = num.sum() / den.sum()
+    lo, hi = bootstrap_ratio(num, den, 500, 0)
+    assert lo <= point <= hi and lo < hi
+    lo2, hi2 = bootstrap_ratio(np.array([3.0, 3.0]), den, 500, 0)
+    assert lo2 == pytest.approx(6.0) and hi2 == pytest.approx(6.0)
+    assert bootstrap_ratio(np.array([1.0, 1.0]), np.array([0.0, 0.0]), 50, 0) == (None, None)

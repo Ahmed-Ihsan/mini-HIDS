@@ -164,10 +164,10 @@ def _cap_frame():
     rows = []
     for src, sid, n in [("local", "s1", 10), ("lidds", "L", 10)]:
         for i in range(n):
-            rows.append({"window_id": f"{sid}{i}", "source": src, "session_id": sid,
-                         "split": "train"})
-    rows += [{"window_id": f"s2_{i}", "source": "local", "session_id": "s2", "split": "train"}
-             for i in range(3)]
+            rows.append({"window_id": f"{sid}{i}", "dataset": "d", "source": src,
+                         "session_id": sid, "split": "train"})
+    rows += [{"window_id": f"s2_{i}", "dataset": "d", "source": "local", "session_id": "s2",
+              "split": "train"} for i in range(3)]
     return pl.DataFrame(rows)
 
 
@@ -192,19 +192,29 @@ def test_cap_windows_reports_pre_cap_counts():
     for sid, n in (("s1", 10), ("s2", 3), ("s3", 5)):
         for sp in ("train", "test"):
             for i in range(n):
-                rows.append({"window_id": f"{sid}|{sp}|{i}", "source": "local",
-                             "session_id": sid, "split": sp})
-    rows.append({"window_id": "L|train|0", "source": "lidds", "session_id": "L",
-                 "split": "train"})
+                rows.append({"window_id": f"{sid}|{sp}|{i}", "dataset": "d",
+                             "source": "local", "session_id": sid, "split": sp})
+    rows.append({"window_id": "L|train|0", "dataset": "d", "source": "lidds",
+                 "session_id": "L", "split": "train"})
     df = pl.DataFrame(rows)
     out, caps = cap_windows(df, 5, 42)
-    assert caps.columns == ["session_id", "split", "pre_cap", "kept"]
+    assert caps.columns == ["dataset", "session_id", "split", "pre_cap", "kept"]
     got = {(r["session_id"], r["split"]): (r["pre_cap"], r["kept"])
            for r in caps.iter_rows(named=True)}
     assert got == {("s1", "train"): (10, 5), ("s1", "test"): (10, 5),
                    ("s2", "train"): (3, 3), ("s2", "test"): (3, 3),
                    ("s3", "train"): (5, 5), ("s3", "test"): (5, 5)}
     assert out.equals(_cap_windows_reference(df, 5, 42))
+
+
+def test_cap_is_per_dataset():
+    """The same session in two datasets (L3) is capped independently in each."""
+    rows = [{"window_id": f"{ds}|s1|{i}", "dataset": ds, "source": "local",
+             "session_id": "s1", "split": "train"} for ds in ("a", "b") for i in range(10)]
+    out, caps = cap_windows(pl.DataFrame(rows), 4, 42)
+    assert out.group_by("dataset").len().sort("dataset")["len"].to_list() == [4, 4]
+    assert caps.select("dataset", "pre_cap", "kept").sort("dataset").rows() == [
+        ("a", 10, 4), ("b", 10, 4)]
 
 
 def test_cap_only_local_per_session_split():
@@ -221,8 +231,9 @@ def test_cap_only_local_per_session_split():
 
 
 def test_cap_is_per_split():
-    df = pl.DataFrame({"window_id": [str(i) for i in range(12)], "source": ["local"] * 12,
-                       "session_id": ["s"] * 12, "split": ["train"] * 6 + ["val"] * 6})
+    df = pl.DataFrame({"window_id": [str(i) for i in range(12)], "dataset": ["d"] * 12,
+                       "source": ["local"] * 12, "session_id": ["s"] * 12,
+                       "split": ["train"] * 6 + ["val"] * 6})
     out, _ = cap_windows(df, 4, 1)
     assert out.group_by("split").len().sort("split")["len"].to_list() == [4, 4]
 

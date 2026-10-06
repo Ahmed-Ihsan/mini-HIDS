@@ -4,8 +4,8 @@ import pytest
 from sklearn.metrics import (accuracy_score, average_precision_score,
                              balanced_accuracy_score, matthews_corrcoef, roc_auc_score)
 
-from hids.bench.metrics import (evaluate_scores, pr_auc_fast, recording_rates,
-                                time_to_detect, roc_auc_fast)
+from hids.bench.metrics import (evaluate_scores, false_alarms_per_hour, merge_alarms,
+                                pr_auc_fast, recording_rates, time_to_detect, roc_auc_fast)
 from hids.bench.thresholds import threshold_f1, threshold_fpr
 
 
@@ -126,3 +126,61 @@ def test_ttd_null_for_adfa():
                                   "exploit_start_idx": pl.Int64})
     d = time_to_detect(test, [0.9], 0.5, traces)
     assert all(v is None for v in d.values())
+
+
+def _win(trace_id, tid, s, e, ts, source="local", label=0):
+    return dict(trace_id=trace_id, tid=tid, start_pos=s, end_pos=e, start_ts=ts,
+                source=source, label=label)
+
+
+def test_merge_alarms():
+    flagged = pl.DataFrame(
+        [_win("t1", 1, 400, 500, 400), _win("t2", 2, 0, 100, 0), _win("t1", 1, 50, 150, 50),
+         _win("t1", 1, 150, 250, 150), _win("t1", 1, 0, 100, 0), _win("t2", 2, 400, 500, 400),
+         _win("t2", 2, 50, 150, 50), _win("t2", 2, 150, 250, 150)])
+    out = merge_alarms(flagged)
+    assert out.columns == ["trace_id", "start_ts"]
+    assert out.height == 4
+    for t in ("t1", "t2"):
+        first = out.filter(pl.col("trace_id") == t).sort("start_ts")["start_ts"].to_list()
+        assert first == [0, 400]
+
+
+def _sessions(rows):
+    return pl.DataFrame(rows, schema={"trace_id": pl.String, "start_ts": pl.Int64,
+                                      "duration_s": pl.Float64, "coverage": pl.Float64},
+                        orient="row")
+
+
+def test_fa_per_hour_basic():
+    test = pl.DataFrame([_win("t", 1, 0, 10, 0), _win("t", 1, 20, 30, 20),
+                         _win("t", 1, 40, 50, 40)])
+    fa = false_alarms_per_hour(test, [1.0, 1.0, 1.0], 0.5,
+                               _sessions([("t", 0, 1800.0, 1.0)]), 100, 0)
+    assert fa["fa_per_hour"] == pytest.approx(6.0)
+    assert fa["ci_low"] <= 6.0 <= fa["ci_high"]
+
+
+def test_fa_per_hour_scales_hours_by_cap_coverage():
+    test = pl.DataFrame([_win("t", 1, 0, 10, 0), _win("t", 1, 20, 30, 20),
+                         _win("t", 1, 40, 50, 40)])
+    fa = false_alarms_per_hour(test, [1.0, 1.0, 1.0], 0.5,
+                               _sessions([("t", 0, 1800.0, 0.1)]), 100, 0)
+    assert fa["fa_per_hour"] == pytest.approx(60.0)
+
+
+def test_fa_per_hour_ignores_non_local_and_attack_windows():
+    test = pl.DataFrame([
+        _win("t", 1, 0, 10, 0),
+        _win("l", 1, 0, 10, 0, source="lidds"),
+        _win("t", 1, 100, 110, 100, label=1),
+        _win("t", 1, 200, 210, 200)])
+    fa = false_alarms_per_hour(test, [1.0, 1.0, 1.0, 0.0], 0.5,
+                               _sessions([("t", 0, 1800.0, 1.0)]), 100, 0)
+    assert fa["fa_per_hour"] == pytest.approx(2.0)
+
+
+def test_fa_per_hour_none_without_local():
+    test = pl.DataFrame([_win("l", 1, 0, 10, 0, source="lidds")])
+    fa = false_alarms_per_hour(test, [1.0], 0.5, _sessions([]), 10, 0)
+    assert fa == {"fa_per_hour": None, "ci_low": None, "ci_high": None}

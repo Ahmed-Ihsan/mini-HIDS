@@ -101,25 +101,29 @@ def make_windows(store: SequenceStore, splits: pl.DataFrame, w: int, cfg) -> pl.
 
 def cap_windows(windows: pl.DataFrame, max_per_session: int,
                 seed: int) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Downsample local windows to max_per_session per (session_id, split); returns the
-    kept rows (input order) plus one caps row per local (session_id, split) with the
-    pre-cap and kept counts."""
+    """Downsample local windows to max_per_session per (dataset, session_id, split);
+    returns the kept rows (input order) plus one caps row per local (dataset,
+    session_id, split) with the pre-cap and kept counts. Capping per dataset keeps
+    experiments whose datasets share sessions (L3) independent of each other."""
     rng = np.random.default_rng(seed)
     df = windows.with_row_index("_i")
     keep = np.ones(df.height, dtype=bool)
     loc = df.filter(pl.col("source") == "local")
-    groups = sorted(loc.select("session_id", "split").unique().iter_rows())
+    groups = sorted(loc.select("dataset", "session_id", "split").unique().iter_rows())
     caps = []
-    for sid, sp in groups:
-        idx = loc.filter((pl.col("session_id") == sid) & (pl.col("split") == sp))["_i"].to_numpy()
+    for ds, sid, sp in groups:
+        idx = loc.filter((pl.col("dataset") == ds) & (pl.col("session_id") == sid)
+                         & (pl.col("split") == sp))["_i"].to_numpy()
         kept = len(idx)
         if kept > max_per_session:
             chosen = rng.choice(idx, size=max_per_session, replace=False)
             keep[np.setdiff1d(idx, chosen)] = False
             kept = max_per_session
-        caps.append({"session_id": sid, "split": sp, "pre_cap": len(idx), "kept": kept})
+        caps.append({"dataset": ds, "session_id": sid, "split": sp, "pre_cap": len(idx),
+                     "kept": kept})
     return (df.filter(pl.Series(keep)).drop("_i"),
-            pl.DataFrame(caps, schema={"session_id": pl.String, "split": pl.String,
+            pl.DataFrame(caps, schema={"dataset": pl.String, "session_id": pl.String,
+                                       "split": pl.String,
                                        "pre_cap": pl.Int64, "kept": pl.Int64}))
 
 

@@ -22,7 +22,7 @@ from hids.config import load_config
 from hids.features.cache import FeatureCache
 from hids.features.store import load_store
 from hids.features.windows import load_windows
-from hids.lineage import sha256_file, splits_file, store_dir, windows_file
+from hids.lineage import caps_file, sha256_file, splits_file, store_dir, windows_file
 from hids.models.registry import REGISTRY
 from hids.paths import Paths
 
@@ -58,6 +58,7 @@ def load_worker_context(job: JobContext, dataset: str, window_size: int) -> RunC
     """A RunContext holding only this dataset's store and this window size's file."""
     paths = Paths(Path(job.root))
     splits = load_splits(paths, job.experiment)
+    caps_p = caps_file(paths, job.experiment, window_size)
     return RunContext(
         paths=paths, cfg=load_config(),
         stores={dataset: load_store(store_dir(paths, job.experiment, dataset))},
@@ -65,6 +66,7 @@ def load_worker_context(job: JobContext, dataset: str, window_size: int) -> RunC
         traces=pl.read_parquet(paths.traces_file),
         registry=REGISTRY, code_version=job.code_version, is_dirty=job.is_dirty,
         fingerprint=dict(job.fingerprint), splits=splits,
+        caps=pl.read_parquet(caps_p) if caps_p.exists() else None,
         cache=FeatureCache(paths.cache / "features"),
         file_hashes={"splits": sha256_file(splits_file(paths, job.experiment)),
                      f"w{window_size}": sha256_file(

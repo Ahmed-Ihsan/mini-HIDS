@@ -22,8 +22,8 @@ import polars as pl
 import scipy.sparse as sp
 
 from hids.bench.bootstrap import bootstrap_groups, grouped_bootstrap
-from hids.bench.metrics import (evaluate_scores, pr_auc_fast, recording_rates,
-                                roc_auc_fast, time_to_detect)
+from hids.bench.metrics import (evaluate_scores, false_alarms_per_hour, pr_auc_fast,
+                                recording_rates, roc_auc_fast, time_to_detect)
 from hids.bench.prep import apply_train_cap, densify
 from hids.bench.provenance import RunSpec, lib_versions, run_id
 from hids.bench.thresholds import threshold_f1, threshold_fpr
@@ -53,6 +53,8 @@ RESULT_KEYS = (
     "fpr_test_at_fpr_ci_high", "ttd_s_median_at_fpr", "ttd_s_p90_at_fpr",
     "ttd_calls_median_at_fpr", "ttd_calls_p90_at_fpr", "ttd_s_median_at_f1",
     "ttd_s_p90_at_f1", "ttd_calls_median_at_f1", "ttd_calls_p90_at_f1",
+    "fa_per_hour_at_fpr", "fa_per_hour_at_f1", "fa_per_hour_at_fpr_ci_low",
+    "fa_per_hour_at_fpr_ci_high",
     "code_version", "is_dirty", "data_fingerprint", "lib_versions", "started_at",
     "finished_at")
 
@@ -85,6 +87,7 @@ class RunContext:
     splits: pl.DataFrame
     cache: FeatureCache | None
     file_hashes: dict[str, str]  # "splits", f"w{w}" -> sha256 of the file
+    caps: pl.DataFrame | None = None  # window caps: session_id, split, pre_cap, kept
 
 
 @dataclass
@@ -131,6 +134,29 @@ def _row(spec: RunSpec, ctx, status: str, started_at: str, *, error=None,
 
 def _select(w: pl.DataFrame, split: str, roles: list[str]) -> pl.DataFrame:
     return w.filter((pl.col("split") == split) & pl.col("role").is_in(roles))
+
+
+_FA_SESSION_SCHEMA = {"trace_id": pl.String, "start_ts": pl.Int64,
+                      "duration_s": pl.Float64, "coverage": pl.Float64}
+
+
+def _fa_sessions(ctx: RunContext, test: pl.DataFrame) -> pl.DataFrame:
+    """Local test sessions with their coverage: kept/pre-cap of the test split, 1.0
+    when the session's windows were not capped."""
+    local = ctx.traces.filter(pl.col("source") == "local")
+    if not local.height or not test.height:
+        return pl.DataFrame(schema=_FA_SESSION_SCHEMA)
+    sess = (local.join(test.select("trace_id").unique(), on="trace_id", how="semi")
+            .select("trace_id", "session_id", "start_ts", "duration_s"))
+    if ctx.caps is not None and sess.height:
+        caps = (ctx.caps.filter((pl.col("split") == "test")
+                                & pl.col("dataset").is_in(test["dataset"].unique().to_list()))
+                .select("session_id", coverage=pl.col("kept") / pl.col("pre_cap")))
+        sess = sess.join(caps, on="session_id", how="left").with_columns(
+            pl.col("coverage").fill_null(1.0))
+    else:
+        sess = sess.with_columns(pl.lit(1.0, dtype=pl.Float64).alias("coverage"))
+    return sess.select("trace_id", "start_ts", "duration_s", "coverage")
 
 
 def _peak_ram_mb() -> float:
@@ -303,6 +329,7 @@ def _execute(spec: RunSpec, ctx: RunContext, started: str) -> tuple[dict, pl.Dat
     normal_val = s_val[y_val == 0]
     thr_fpr = threshold_fpr(normal_val, ctx.cfg.fpr_quantile) if len(normal_val) else None
     thr_f1 = threshold_f1(s_val, y_val)
+    sessions = _fa_sessions(ctx, test)
 
     fields: dict = {}
     for tag, thr in (("fpr", thr_fpr), ("f1", thr_f1)):
@@ -313,6 +340,8 @@ def _execute(spec: RunSpec, ctx: RunContext, started: str) -> tuple[dict, pl.Dat
         rec = recording_rates(s_test, y_test, test["trace_id"], test["role"],
                               test["source"], thr)
         ttd = time_to_detect(test, s_test, thr, ctx.traces)
+        fa = false_alarms_per_hour(test, s_test, thr, sessions,
+                                   ctx.cfg.bootstrap_resamples, ctx.cfg.seed)
         fields.update({f"{k}_at_{tag}": v for k, v in ttd.items()})
         fields.update({f"tpr_at_{tag}": m_test["tpr"], f"fpr_val_at_{tag}": m_val["fpr"],
                        f"fpr_test_at_{tag}": m_test["fpr"],
@@ -324,7 +353,11 @@ def _execute(spec: RunSpec, ctx: RunContext, started: str) -> tuple[dict, pl.Dat
                        f"balanced_accuracy_at_{tag}": m_test["balanced_accuracy"],
                        f"mcc_at_{tag}": m_test["mcc"],
                        f"detection_rate_at_{tag}": rec["detection_rate"],
-                       f"false_alarm_rec_rate_at_{tag}": rec["false_alarm_rec_rate"]})
+                       f"false_alarm_rec_rate_at_{tag}": rec["false_alarm_rec_rate"],
+                       f"fa_per_hour_at_{tag}": fa["fa_per_hour"]})
+        if tag == "fpr":
+            fields["fa_per_hour_at_fpr_ci_low"] = fa["ci_low"]
+            fields["fa_per_hour_at_fpr_ci_high"] = fa["ci_high"]
     m = evaluate_scores(s_test, y_test, None)
     row = _row(spec, ctx, "ok", started, degenerate_scores=m["degenerate"],
                preprocessing=prep,

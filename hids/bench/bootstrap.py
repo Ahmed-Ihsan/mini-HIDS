@@ -18,6 +18,22 @@ def bootstrap_groups(test: pl.DataFrame) -> np.ndarray:
         .otherwise(pl.col("trace_id")).alias("group"))["group"].to_numpy()
 
 
+def bootstrap_ratio(num: np.ndarray, den: np.ndarray, n: int,
+                    seed: int) -> tuple[float | None, float | None]:
+    """Block-bootstrap CI of sum(num)/sum(den): resample blocks with replacement;
+    2.5/97.5 percentiles over resamples with a positive denominator; (None, None)
+    with fewer than 2 valid resamples."""
+    num = np.asarray(num, dtype=np.float64)
+    den = np.asarray(den, dtype=np.float64)
+    picks = np.random.default_rng(seed).integers(0, den.size, size=(n, den.size))
+    ns, ds = num[picks].sum(axis=1), den[picks].sum(axis=1)
+    vals = ns[ds > 0] / ds[ds > 0]
+    if vals.size < 2:
+        return (None, None)
+    lo, hi = np.percentile(vals, [2.5, 97.5])
+    return (float(lo), float(hi))
+
+
 def grouped_bootstrap(scores, labels, groups, metrics: dict[str, Callable[[np.ndarray, np.ndarray], float | None]],
                       n: int, seed: int) -> dict[str, tuple[float | None, float | None]]:
     """Resample groups with replacement n times; per metric the 2.5/97.5 percentiles over
