@@ -121,7 +121,9 @@ Per trace: raw events read, non-syscall events dropped, merged pairs, unmatched 
 - Capture filter (applied at capture):
   `not container.name = hids-sysdig and not proc.name in (sysdig, conmon, podman, crun) and not proc.exepath startswith "<project>/.venv/"`
 - Do not run miniHids benchmark steps while recording (documented in the script's usage text).
+- Rotated files are renamed to `capture-000.scap.gz`, `capture-001.scap.gz`, … in numeric-suffix order; the manifest lists the renamed files.
 - Writes manifest; sets files `0600`, directory `0700`; removes the container on exit (including Ctrl-C via `trap`).
+- After recording the session directory and its files are chowned to the invoking user (`$SUDO_UID:$SUDO_GID`); validation then runs as that user and compares sysdig's printed 12-char short container id against `recorder_container_id`.
 
 ### 4.3 Validation (`collect/validate_session.py`)
 - Read back the capture; count events with `proc.name` in the excluded set, `container.id == recorder_container_id`, or `exe` under `.venv`. Any count > 0 ⇒ `invalid`.

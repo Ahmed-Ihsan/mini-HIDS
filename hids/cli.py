@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
@@ -15,7 +16,7 @@ from hids.bench.scheduler import run_parallel
 from hids.bench.splits import assign_splits, load_splits, save_splits
 from hids.bench.worker import JobContext
 from hids.collect.validate import main as validate_main
-from hids.config import load_config
+from hids.config import Config, load_config
 from hids.datasets.adfa import verify_adfa
 from hids.datasets.common import read_events
 from hids.datasets.ingest import IngestFailed, ingest_source
@@ -205,6 +206,31 @@ def _cmd_collect_validate(a, paths, cfg) -> int:
     return validate_main([str(paths.raw / "local" / a.session)])
 
 
+def record_argv(cfg: Config, root: Path, session: str, activities: str) -> list[str]:
+    return ["sudo", str(root / "collect" / "record.sh"), session,
+            "--activities", activities,
+            "--minutes", str(cfg.session_minutes),
+            "--file-mb", str(cfg.capture_file_mb),
+            "--snaplen", str(cfg.sysdig_snaplen),
+            "--image", cfg.sysdig_image,
+            "--profile", cfg.profile]
+
+
+def _repo_root() -> Path:
+    """The source checkout holding collect/ (the recorder writes under its data/)."""
+    return Path(hids.__file__).resolve().parents[1]
+
+
+def _cmd_collect_probe(a, paths, cfg) -> int:
+    return subprocess.run(
+        ["sudo", str(_repo_root() / "collect" / "probe_test.sh"), cfg.sysdig_image]
+    ).returncode
+
+
+def _cmd_collect_record(a, paths, cfg) -> int:
+    return subprocess.run(record_argv(cfg, _repo_root(), a.session, a.activities)).returncode
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="hids")
     p.add_argument("--root", type=Path, default=None)
@@ -235,6 +261,12 @@ def build_parser() -> argparse.ArgumentParser:
     b.set_defaults(fn=_cmd_bench)
     c = sub.add_parser("collect")
     csub = c.add_subparsers(dest="action", required=True)
+    cp = csub.add_parser("probe")
+    cp.set_defaults(fn=_cmd_collect_probe)
+    cr = csub.add_parser("record")
+    cr.add_argument("session", help="session name under data/raw/local/, e.g. session_001")
+    cr.add_argument("--activities", required=True)
+    cr.set_defaults(fn=_cmd_collect_record)
     cv = csub.add_parser("validate")
     cv.add_argument("session", help="session name under data/raw/local/, e.g. session_001")
     cv.set_defaults(fn=_cmd_collect_validate)

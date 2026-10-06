@@ -44,6 +44,7 @@ class Config:
     leak_flag_margin: float
     sysdig_snaplen: int
     session_minutes: int
+    capture_file_mb: int
     sysdig_image: str
     drop_warn_pct: float
     profile: str

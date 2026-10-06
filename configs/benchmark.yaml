@@ -29,6 +29,7 @@ leak_flag_abs: 0.6
 leak_flag_margin: 0.1
 sysdig_snaplen: 1
 session_minutes: 30
+capture_file_mb: 1000
 sysdig_image: docker.io/sysdig/sysdig:0.41.4
 drop_warn_pct: 1.0
 profile: workstation-default
