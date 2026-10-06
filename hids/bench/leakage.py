@@ -1,15 +1,33 @@
-"""Leakage checks over compacted results (ADR-0011, SPEC section 9.2).
+"""Leakage checks (ADR-0011, SPEC section 9.2).
 
 L2 matches every ok E3 run to its E3C control rerun (same dataset, model, feature
 set, window size, seed); the control ROC-AUC becomes the host-leak score.
+L1 measures how separable local and LID-DS normal windows are by host origin alone.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import polars as pl
+import scipy.sparse as sp
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import balanced_accuracy_score, roc_auc_score
+from sklearn.model_selection import GroupKFold
+from sklearn.preprocessing import MaxAbsScaler, StandardScaler
 
 from hids.config import Config
+from hids.features.build import FEATURE_INPUT, build_features
+from hids.features.store import SequenceStore, load_store, window_ts
+from hids.features.windows import load_windows, window_codes
+from hids.lineage import store_dir
+from hids.paths import Paths
 
 _L2_KEY = ["dataset", "model", "feature_set", "window_size", "seed"]
+
+L1_FILE = Path("leakage") / "l1.parquet"
+
+_L1_SCHEMA = {"feature_set": pl.String, "window_size": pl.Int64, "fold": pl.Int64,
+              "balanced_accuracy": pl.Float64, "roc_auc": pl.Float64}
 
 
 def l2_table(runs: pl.DataFrame, cfg: Config) -> pl.DataFrame:
@@ -27,3 +45,58 @@ def l2_table(runs: pl.DataFrame, cfg: Config) -> pl.DataFrame:
         pl.col("roc_auc"), pl.col("host_leak_score"),
         pl.when(pl.col("host_leak_score").is_null() | pl.col("roc_auc").is_null())
         .then(pl.lit(True, dtype=pl.Boolean)).otherwise(flagged).alias("leak_flag"))
+
+
+def l1_fold_scores(windows: pl.DataFrame, store: SequenceStore, fs: str, w: int,
+                   cfg: Config) -> pl.DataFrame:
+    """L1 (SPEC section 9.2): balanced accuracy and ROC-AUC of a logistic regression
+    predicting the source of normal windows (local = 1, LID-DS = 0), under
+    GroupKFold by trace_id with features fitted on the training fold only. One row
+    per fold; roc_auc is null when the fold's test windows hold a single class."""
+    df = windows.filter((pl.col("role") == "normal")
+                        & pl.col("source").is_in(["local", "lidds"]))
+    y = (df["source"] == "local").to_numpy()
+    kind = FEATURE_INPUT[fs]
+
+    def raw(d: pl.DataFrame) -> list:
+        return window_ts(store, d) if kind == "ts" else window_codes(store, d)
+
+    rows = []
+    split = GroupKFold(n_splits=cfg.l1_folds).split(df, y, df["trace_id"].to_numpy())
+    for fold, (tr, te) in enumerate(split):
+        Xtr, _, Xte, _ = build_features(fs, w, raw(df[tr]), raw(df[te]), raw(df[te]),
+                                        top_k=cfg.ngram_top_k)
+        scaler = MaxAbsScaler() if sp.issparse(Xtr) else StandardScaler()
+        Xtr = scaler.fit_transform(Xtr)
+        Xte = scaler.transform(Xte)
+        clf = LogisticRegression(class_weight="balanced", max_iter=1000,
+                                 random_state=cfg.seed).fit(Xtr, y[tr])
+        yte = y[te]
+        rows.append({
+            "feature_set": fs, "window_size": w, "fold": fold,
+            "balanced_accuracy": float(balanced_accuracy_score(yte, clf.predict(Xte))),
+            "roc_auc": (float(roc_auc_score(yte, clf.predict_proba(Xte)[:, 1]))
+                        if (yte == 1).any() and (yte == 0).any() else None)})
+    return pl.DataFrame(rows, schema=_L1_SCHEMA)
+
+
+def l1_table(paths: Paths, cfg: Config, window_sizes: list[int],
+             feature_sets: tuple[str, ...] = ("F1", "F2", "F3", "F5")) -> pl.DataFrame:
+    """Fold rows of l1_fold_scores over the E3 window files plus one mean row per
+    (feature_set, window_size); mean rows carry fold = null while fold rows are
+    numbered 0..n-1. F5 is skipped (not an error) when the store has no timestamps."""
+    store = load_store(store_dir(paths, "E3", "e3"))
+    has_ts = any(s.ts is not None for s in store.seqs.values())
+    parts = []
+    for w in window_sizes:
+        windows = load_windows(paths, "E3", w)
+        for fs in feature_sets:
+            if fs == "F5" and not has_ts:
+                continue
+            parts.append(l1_fold_scores(windows, store, fs, w, cfg))
+    folds = pl.concat(parts, how="vertical")
+    means = (folds.group_by("feature_set", "window_size")
+             .agg(pl.col("balanced_accuracy").mean(), pl.col("roc_auc").mean())
+             .with_columns(pl.lit(None, dtype=pl.Int64).alias("fold"))
+             .select(list(_L1_SCHEMA)).sort("feature_set", "window_size"))
+    return pl.concat([folds, means], how="vertical")

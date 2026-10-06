@@ -42,6 +42,7 @@ class Config:
     bootstrap_resamples: int
     leak_flag_abs: float
     leak_flag_margin: float
+    l1_folds: int
     sysdig_snaplen: int
     session_minutes: int
     capture_file_mb: int

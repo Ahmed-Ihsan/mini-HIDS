@@ -81,6 +81,12 @@ def tiny_ctx_no_attacks(tmp_path):
 
 
 @pytest.fixture
+def big_ctx(tmp_path):
+    """tiny_ctx's larger sibling: ~300 test windows for stable statistical self-tests."""
+    return _build(tmp_path, 200, 150, _std)
+
+
+@pytest.fixture
 def tiny_ctx_val_attacks_only(tmp_path):
     """Attacks only in val: the test split is single-class (all normal)."""
     return _build(tmp_path, 40, 20,

@@ -27,6 +27,7 @@ timeouts_s: {fast: 900, medium: 3600, slow: 10800}
 bootstrap_resamples: 1000
 leak_flag_abs: 0.6
 leak_flag_margin: 0.1
+l1_folds: 5
 sysdig_snaplen: 1
 session_minutes: 30
 capture_file_mb: 1000

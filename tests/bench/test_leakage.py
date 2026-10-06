@@ -1,10 +1,18 @@
+import numpy as np
 import polars as pl
 
-from hids.bench.leakage import l2_table
+import hids.bench.leakage as leakage
+from hids.bench.leakage import l1_fold_scores, l2_table
 from hids.bench.provenance import RunSpec
 from hids.bench.runner import (RESULT_KEYS, RESULT_SCHEMA, atomic_write_parquet,
                                compact_results, run_batch)
 from hids.config import load_config
+from hids.features.store import Seq, SequenceStore
+from hids.features.windows import make_windows
+
+_LEN = 200          # events per trace -> two full windows at w=100
+_MARKER = 12        # local-only code planted into local normal traces
+_HELD_OUT = 14      # code written only into the mutated trace's own codes
 
 
 def _row(rid, experiment, model, status="ok", roc_auc=None):
@@ -59,3 +67,98 @@ def test_compact_fills_leak_columns(tiny_ctx):
     got = dict(zip(df["run_id"], zip(df["host_leak_score"], df["leak_flag"])))
     assert got[ids[0]] == (0.7, True)
     assert got[ids[1]] == (None, None)  # not in l2.parquet: stays null
+
+
+def _seq(codes: np.ndarray) -> Seq:
+    return Seq(event_idx=np.arange(len(codes), dtype=np.int64),
+               codes=codes.astype(np.int32), labels=np.zeros(len(codes), np.int8),
+               ts=None)
+
+
+def _l1_windows(tmp_path, marked=False, attack=False, control=False, mutated=None):
+    """Normal local + LID-DS traces (uniform code counts) plus optional attack/control
+    stand-ins; `marked` plants _MARKER into every local trace, `mutated` rewrites one
+    trace's codes to carry _HELD_OUT (a code no other trace ever has)."""
+    cfg = load_config()
+    store = SequenceStore(codebook=[f"sc_{i}" for i in range(15)])
+    rows = []
+
+    def add(tid, source, split, role, codes):
+        store.seqs[(tid, 1)] = _seq(codes)
+        store.trace_meta[tid] = dict(source=source, scenario="S", session_id=tid,
+                                     attack_type="adduser" if role == "attack" else None,
+                                     label_source="trace")
+        rows.append((tid, split, role))
+
+    def codes_of(base, marked_):
+        c = (np.arange(_LEN) + base) % 10
+        if marked_:
+            c[np.arange(_LEN) % 10 == 5] = _MARKER
+        return c
+
+    for i in range(20):
+        add(f"local:s{i:02d}", "local", ("train", "val", "test")[i % 3], "normal",
+            codes_of(3 * i + 1, marked))
+    for i in range(20):
+        add(f"lidds:n{i:02d}", "lidds", ("train", "val", "test")[i % 3], "normal",
+            codes_of(2 + 3 * i, False))
+    if attack:
+        add("lidds:a00", "lidds", "train", "attack", codes_of(5, marked))
+    if control:
+        add("lidds:c00", "lidds", "train", "control", codes_of(7, marked))
+    if mutated is not None:
+        codes = store.seqs[(mutated, 1)].codes.copy()
+        codes[np.arange(_LEN) % 25 == 0] = _HELD_OUT
+        store.seqs[(mutated, 1)] = _seq(codes)
+    splits = pl.DataFrame(rows, schema={"trace_id": pl.String, "split": pl.String,
+                                        "role": pl.String}, orient="row"
+                          ).with_columns(dataset=pl.lit("e3")).sort("trace_id")
+    return store, make_windows(store, splits, 100, cfg)
+
+
+def test_l1_detects_planted_host_feature(tmp_path):
+    store, windows = _l1_windows(tmp_path, marked=True)
+    scores = l1_fold_scores(windows, store, "F1", 100, load_config())
+    assert scores.columns == ["feature_set", "window_size", "fold", "balanced_accuracy",
+                              "roc_auc"]
+    assert scores.height == 5 and scores["fold"].to_list() == [0, 1, 2, 3, 4]
+    assert scores["roc_auc"].mean() >= 0.99
+
+
+def test_l1_chance_without_marker(tmp_path):
+    store, windows = _l1_windows(tmp_path)
+    scores = l1_fold_scores(windows, store, "F1", 100, load_config())
+    assert 0.35 <= scores["roc_auc"].mean() <= 0.65
+
+
+def test_l1_fits_on_training_fold_only(tmp_path, monkeypatch):
+    real = leakage.build_features
+    seen = []  # (codes present in the fold's raw training windows, fitted vocabulary)
+
+    def spy(fs, w, Xtr, Xva, Xte, top_k=2000):
+        codes = set().union(*(set(np.unique(x).tolist()) for x in Xtr))
+        out = real(fs, w, Xtr, Xva, Xte, top_k=top_k)
+        seen.append((codes, np.asarray(out[3].vocab_)))
+        return out
+
+    monkeypatch.setattr(leakage, "build_features", spy)
+    cfg = load_config()
+    store, windows = _l1_windows(tmp_path)
+    l1_fold_scores(windows, store, "F1", 100, cfg)
+    clean = list(seen)
+    seen.clear()
+    store, windows = _l1_windows(tmp_path, mutated="lidds:n00")
+    l1_fold_scores(windows, store, "F1", 100, cfg)
+    assert any(_HELD_OUT in codes for codes, _ in seen)  # mutation reached some trains
+    held = [i for i, (codes, _) in enumerate(seen) if _HELD_OUT not in codes]
+    assert len(held) == 1  # exactly the fold that holds the mutated trace out
+    f = held[0]
+    assert _HELD_OUT not in seen[f][1] and np.array_equal(seen[f][1], clean[f][1])
+
+
+def test_l1_excludes_attack_and_control_windows(tmp_path):
+    store, windows = _l1_windows(tmp_path, marked=True, attack=True, control=True)
+    scores = l1_fold_scores(windows, store, "F1", 100, load_config())
+    # the attack/control traces carry the local marker: including them would break
+    # the local-vs-lidds separation completely
+    assert scores["roc_auc"].mean() >= 0.99

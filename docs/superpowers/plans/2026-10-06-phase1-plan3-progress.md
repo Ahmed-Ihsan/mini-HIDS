@@ -12,8 +12,8 @@ Branch: `feat/phase1-plan3` (from `master` @ `616c687`).
 | 5 False alarms per hour | committed | see log |
 | 6 Ranks / rank matrix / top-k | committed | see log |
 | 7 E3C + L2 | committed | see log |
-| 8 L1 + shuffled-label self-test | in progress | |
-| 9 E4 + alias map | queued | |
+| 8 L1 + shuffled-label self-test | committed | see log |
+| 9 E4 + alias map | in progress | |
 | 10 L3 | queued | |
 | 11 L4 | queued | |
 | 12 HTML report | queued | |
@@ -30,5 +30,6 @@ Branch: `feat/phase1-plan3` (from `master` @ `616c687`).
 - **Task 5** — `merge_alarms` (vectorised cum-max per `(trace_id, tid)`), `false_alarms_per_hour` (10-min epoch blocks, hours × cap coverage, block bootstrap via `bootstrap_ratio`), `RunContext.caps`, four `fa_per_hour_*` result keys. Accepted rulings: zero total hours → null; FA bootstrap unit `(trace, block)`. Orchestrator fix (Task 4 gap found in review): `cap_windows` now caps per `(dataset, session_id, split)` and `caps` carries `dataset`, because L3's datasets share sessions — capping per session across the whole window file would have shared one cap among them; identical results for E1–E3 (one dataset per session). FA coverage joins caps of the run's dataset only (`test_runner_fa_coverage_from_own_dataset_caps`, `test_cap_is_per_dataset`). E2 windows regenerated: counts unchanged, `stale_windows` all False. 457 passed, 2 xfailed.
 - **Task 6** — `hids/report/ranks.py` (`group_ranks`, `rank_matrix`, `top_k_models`, `best_config`), config `top_k_models`. Accepted as delivered. Its full-suite run exposed a Task 5 defect: `fa_per_hour_at_fpr_ci_high` differed between identical runs (e2e `test_smoke_reproducible`) because block order out of `group_by`/join is unstable and the bootstrap resamples by position — fixed by sorting blocks, pinned by `test_fa_per_hour_ci_independent_of_row_order` (fails 3/3 without the sort). Separate `fix(bench)` commit.
 - **Task 7** — `assign_splits("E3C")` (LID-DS attacks dropped, control → role attack), `relabel_control` before capping, `hids/bench/leakage.py::l2_table`, `hids leak l2` → `results/leakage/l2.parquet`, `host_leak_score`/`leak_flag` result keys filled by `compact_results` (also in `runs_history.parquet`). Planted-leak self-test: E3C ROC-AUC 1.0 with the marker → flagged; without → 0.5 → not flagged. Accepted rulings: an ok E3 run with null ROC-AUC is flagged (unverifiable); `L2_FILE` constant in runner. Note: re-running E3 creates new run_ids, so `hids leak l2` must be re-run after any E3 rerun. 467 passed, 2 xfailed.
+- **Task 8** — `l1_fold_scores` / `l1_table` (GroupKFold by trace, fold-local `build_features`, scaler by sparsity, balanced LR), `hids leak l1` → `results/leakage/l1.parquet` (mean rows have `fold = null`), config `l1_folds`. Planted marker → ROC-AUC 1.0; identical distributions → 0.5; train-only fitting checked by a `build_features` spy. Shuffled-label self-test on a new `big_ctx` fixture (302 test windows, prevalence 0.44): `sk_logreg_l2` and `pyod_iforest` within 0.1 of prevalence. OpenCode's manual CLI smoke caught a missing import in `l1_table` (fixed). 472 passed, 2 xfailed; suite wall-clock rose to ~9 min.
 
 ## Needs your eyes

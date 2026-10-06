@@ -11,6 +11,7 @@ def test_defaults_loaded():
     assert cfg.drop_warn_pct == 1.0 and cfg.profile == "workstation-default"
     assert cfg.capture_file_mb == 1000 and cfg.ingest_batch_lines == 5_000_000
     assert cfg.top_k_models == 10
+    assert cfg.l1_folds == 5
     assert {"switch", "procexit", "signaldeliver"} <= cfg.non_syscall_events
 
 

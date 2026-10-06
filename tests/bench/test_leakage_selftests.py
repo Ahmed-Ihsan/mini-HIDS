@@ -125,3 +125,27 @@ def test_planted_host_marker_is_flagged(tmp_path):
     assert table["host_leak_score"].to_list() == [row3c["roc_auc"]]
     _, table = _l2(tmp_path / "clean", False)
     assert table.height == 1 and table["leak_flag"].to_list() == [False]
+
+
+def test_shuffled_labels_give_chance_pr_auc(big_ctx):
+    """Shuffled labels destroy any real score-label correspondence: both a supervised
+    and an unsupervised model must land within 0.1 of the test prevalence (SPEC 12.8)."""
+    ctx = big_ctx
+    rng = np.random.default_rng(7)
+    parts = []
+    for sp in ("train", "val", "test"):
+        part = ctx.windows[100].filter(pl.col("split") == sp)
+        labels = part["label"].to_numpy().copy()
+        rng.shuffle(labels)
+        parts.append(part.with_columns(pl.Series("label", labels, dtype=pl.Int8)))
+    ctx.windows[100] = pl.concat(parts)
+    test_rows = ctx.windows[100].filter(pl.col("split") == "test")
+    prevalence = test_rows["label"].mean()
+    assert test_rows.height >= 200 and prevalence > 0.3  # stable-estimate sizing
+    for spec in (RunSpec("E2", "adfa", "sk_logreg_l2", "F1", 100, 42,
+                         "supervised", "tabular"),
+                 RunSpec("E2", "adfa", "pyod_iforest", "F1", 100, 42,
+                         "unsupervised", "tabular")):
+        row, _ = execute_run(spec, ctx)
+        assert row["status"] == "ok", row["error"]
+        assert abs(row["pr_auc"] - prevalence) <= 0.1

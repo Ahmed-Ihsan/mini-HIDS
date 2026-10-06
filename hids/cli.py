@@ -10,7 +10,7 @@ from pathlib import Path
 import polars as pl
 
 import hids
-from hids.bench.leakage import l2_table
+from hids.bench.leakage import L1_FILE, l1_table, l2_table
 from hids.bench.provenance import code_version, data_fingerprint, plan_runs, save_plan
 from hids.bench.runner import L2_FILE, atomic_write_parquet, compact_results
 from hids.bench.scheduler import run_parallel
@@ -217,6 +217,12 @@ def _cmd_leak(a, paths, cfg) -> int:
         compact_results(paths)  # re-compact so host_leak_score/leak_flag reach runs.parquet
         print(f"{int(table['leak_flag'].sum())}/{table.height}")
         return 0
+    if a.action == "l1":
+        sizes = _saved_sizes(paths, "E3") or cfg.window_sizes
+        table = l1_table(paths, cfg, sizes)
+        atomic_write_parquet(table, paths.results / L1_FILE)
+        print(table.filter(pl.col("fold").is_null()))
+        return 0
     raise ValueError(f"unknown leak check {a.action!r}")
 
 
@@ -296,7 +302,7 @@ def build_parser() -> argparse.ArgumentParser:
     cv.add_argument("session", help="session name under data/raw/local/, e.g. session_001")
     cv.set_defaults(fn=_cmd_collect_validate)
     lk = sub.add_parser("leak")
-    lk.add_argument("action", choices=["l2"])
+    lk.add_argument("action", choices=["l1", "l2"])
     lk.set_defaults(fn=_cmd_leak)
     sub.add_parser("report").set_defaults(fn=_cmd_report)
     return p
