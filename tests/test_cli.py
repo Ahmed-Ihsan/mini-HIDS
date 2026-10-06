@@ -66,6 +66,62 @@ def test_e4_plan_without_results_errors(tmp_path, monkeypatch, capsys):
     assert "E1" in err and "E2" in err
 
 
+def _l3_ranked_runs():
+    """Compacted E3 results whose per-modality top-1 models are logreg and hmm."""
+    tiers = {"tabular": [("sk_logreg_l2", 0.9), ("pyod_iforest", 0.8)],
+             "sequence": [("seq_hmm", 0.85), ("seq_stide", 0.6)]}
+    rows = []
+    for modality, ranked in tiers.items():
+        for model, pr_auc in ranked:
+            r = dict.fromkeys(RESULT_SCHEMA)
+            r.update(run_id=f"E3-{model}", experiment="E3", dataset="e3", model=model,
+                     modality=modality, feature_set="F1", window_size=100, seed=42,
+                     status="ok", pr_auc=pr_auc)
+            rows.append(r)
+    return pl.DataFrame(rows, schema=RESULT_SCHEMA)
+
+
+def _l3_root(tmp_path, monkeypatch):
+    from tests.fixtures.synthetic import fake_scap_text, make_synthetic_raw
+    monkeypatch.setattr("hids.cli.code_version", lambda repo: ("abc", False))
+    monkeypatch.setattr("hids.datasets.ingest.scap_to_text", fake_scap_text)
+    make_synthetic_raw(tmp_path / "data/raw")
+    r = ["--root", str(tmp_path)]
+    assert main(r + ["ingest", "local"]) == 0
+    assert main(r + ["ingest", "lidds"]) == 0
+    assert main(r + ["split", "--experiment", "L3"]) == 0
+    return r
+
+
+def test_l3_plan_uses_top_k(tmp_path, monkeypatch, capsys):
+    r = _l3_root(tmp_path, monkeypatch)
+    assert main(r + ["window", "--experiment", "L3", "--window-sizes", "100"]) == 0
+    p = Paths(tmp_path)
+    stores = sorted((p.processed / "stores" / "L3").iterdir())
+    assert len(stores) == 5 and sum(d.is_symlink() for d in stores) == 4
+    wins = pl.read_parquet(p.windows / "L3" / "w=100.parquet")
+    assert wins.height == wins.unique(subset=["dataset", "window_id"]).height
+    for d in wins["dataset"].unique().to_list():
+        test = wins.filter((pl.col("dataset") == d) & (pl.col("split") == "test"))
+        assert set(test["session_id"].to_list()) == {d.removeprefix("l3_")}
+    monkeypatch.setattr("hids.cli.compact_results", lambda paths: _l3_ranked_runs())
+    capsys.readouterr()
+    assert main(r + ["bench", "plan", "--experiment", "L3", "--top-k", "1"]) == 0
+    plan = pl.read_parquet(p.results / "plan" / "L3.parquet")
+    assert plan.height == 10  # 5 held-out sessions x (top-1 tabular + top-1 sequence)
+    assert set(plan["model"]) == {"sk_logreg_l2", "seq_hmm"}
+    assert plan["dataset"].n_unique() == 5
+
+
+def test_l3_plan_without_results_errors(tmp_path, monkeypatch, capsys):
+    r = _l3_root(tmp_path, monkeypatch)
+    capsys.readouterr()
+    code = main(r + ["bench", "plan", "--experiment", "L3", "--top-k", "1"])
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "E3" in err
+
+
 def test_bench_run_refuses_dirty(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr("hids.cli.code_version", lambda repo: ("abc+def", True))
     assert main(["--root", str(tmp_path), "bench", "run", "--experiment", "E2"]) == 2

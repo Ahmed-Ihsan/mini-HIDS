@@ -2,13 +2,15 @@ import numpy as np
 import polars as pl
 
 import hids.bench.leakage as leakage
-from hids.bench.leakage import l1_fold_scores, l2_table
+from hids.bench.leakage import l1_fold_scores, l2_table, l3_runs, l3_table
 from hids.bench.provenance import RunSpec
 from hids.bench.runner import (RESULT_KEYS, RESULT_SCHEMA, atomic_write_parquet,
                                compact_results, run_batch)
 from hids.config import load_config
 from hids.features.store import Seq, SequenceStore
 from hids.features.windows import make_windows
+from hids.models.registry import REGISTRY
+from hids.paths import Paths
 
 _LEN = 200          # events per trace -> two full windows at w=100
 _MARKER = 12        # local-only code planted into local normal traces
@@ -162,3 +164,74 @@ def test_l1_excludes_attack_and_control_windows(tmp_path):
     # the attack/control traces carry the local marker: including them would break
     # the local-vs-lidds separation completely
     assert scores["roc_auc"].mean() >= 0.99
+
+
+def _e3_row(rid, model, modality, fs, w, pr_auc, status="ok"):
+    r = dict.fromkeys(RESULT_SCHEMA)
+    r.update(run_id=rid, experiment="E3", dataset="e3", model=model, modality=modality,
+             feature_set=fs, window_size=w, seed=42, status=status, pr_auc=pr_auc)
+    return r
+
+
+def test_l3_runs_use_best_config():
+    e3 = _runs([
+        _e3_row("a", "sk_logreg_l2", "tabular", "F1", 100, 0.8),
+        _e3_row("b", "sk_logreg_l2", "tabular", "F2", 250, 0.9),
+        _e3_row("c", "pyod_iforest", "tabular", "F1", 100, 0.7),
+        _e3_row("d", "seq_hmm", "sequence", "F4", 500, 0.85),
+        _e3_row("e", "seq_stide", "sequence", "F4", 500, 0.6),
+        _e3_row("f", "seq_stide", "sequence", "F1", 100, None, status="failed"),
+    ])
+    got = l3_runs(e3, ["l3_l0", "l3_l1"], 1, 42, REGISTRY)
+    # fast models come first (cost order); each at its best E3 configuration
+    assert [(r.model, r.dataset, r.feature_set, r.window_size) for r in got] == [
+        ("sk_logreg_l2", "l3_l0", "F2", 250), ("sk_logreg_l2", "l3_l1", "F2", 250),
+        ("seq_hmm", "l3_l0", "F4", 500), ("seq_hmm", "l3_l1", "F4", 500)]
+    assert all(r.experiment == "L3" and r.seed == 42 for r in got)
+    assert {r.paradigm for r in got} == {"supervised", "unsupervised"}
+    assert {r.modality for r in got} == {"tabular", "sequence"}
+
+
+def _l3_run_row(rid, ds, thr=0.5):
+    r = dict.fromkeys(RESULT_SCHEMA)
+    r.update(run_id=rid, experiment="L3", dataset=ds, model="seq_stide",
+             modality="sequence", feature_set="F4", window_size=100, seed=42,
+             status="ok", thr_fpr=thr)
+    return r
+
+
+def _l3_window(wid, ds, split, source):
+    return {"window_id": wid, "split": split, "role": "normal", "dataset": ds,
+            "source": source, "session_id": ds.removeprefix("l3_"), "window_size": 100}
+
+
+def test_l3_table_fpr(tmp_path):
+    p = Paths(tmp_path)
+    for rid, ds in (("r1", "l3_s1"), ("r2", "l3_s2")):
+        atomic_write_parquet(pl.DataFrame([_l3_run_row(rid, ds)], schema=RESULT_SCHEMA),
+                             p.results / "runs" / f"{rid}.parquet")
+    atomic_write_parquet(pl.DataFrame(
+        [_e3_row("x", "sk_logreg_l2", "tabular", "F1", 100, 0.9)], schema=RESULT_SCHEMA),
+        p.results / "runs" / "x.parquet")
+    compact_results(p)
+    windows = ([_l3_window(f"a{i}", "l3_s1", "test", "local") for i in range(4)]
+               + [_l3_window("at", "l3_s1", "train", "local")]
+               + [_l3_window("av", "l3_s1", "val", "lidds")]
+               + [_l3_window(f"b{i}", "l3_s2", "test", "local") for i in range(4)]
+               + [_l3_window("bv", "l3_s2", "val", "local")])
+    atomic_write_parquet(pl.DataFrame(windows), p.windows / "L3" / "w=100.parquet")
+    scores = {"r1": (["a0", "a1", "a2", "a3", "av"], [0.1, 0.3, 0.5, 0.9, 0.2]),
+              "r2": (["b0", "b1", "b2", "b3", "bv"], [0.1, 0.2, 0.3, 0.6, 0.7])}
+    for rid, (wids, sc) in scores.items():
+        atomic_write_parquet(pl.DataFrame({"window_id": wids, "score": sc}),
+                             p.results / "scores" / f"{rid}.parquet")
+    per_run, summary = l3_table(p)
+    assert per_run.columns == ["model", "modality", "feature_set", "window_size",
+                               "held_out_session", "n_windows", "fpr"]
+    got = {r["held_out_session"]: r for r in per_run.iter_rows(named=True)}
+    assert set(got) == {"s1", "s2"}  # the E3 row is ignored
+    assert got["s1"]["n_windows"] == 4 and got["s1"]["fpr"] == 0.5
+    assert got["s2"]["fpr"] == 0.25
+    assert summary.columns == ["model", "modality", "fpr_max", "fpr_median"]
+    assert summary["model"].to_list() == ["seq_stide"]
+    assert summary["fpr_max"][0] == 0.5 and summary["fpr_median"][0] == 0.375

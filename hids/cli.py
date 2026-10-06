@@ -10,7 +10,8 @@ from pathlib import Path
 import polars as pl
 
 import hids
-from hids.bench.leakage import L1_FILE, l1_table, l2_table
+from hids.bench.leakage import (L1_FILE, L3_FILE, L3_SUMMARY_FILE, l1_table, l2_table,
+                                l3_runs, l3_table)
 from hids.bench.provenance import code_version, data_fingerprint, plan_runs, save_plan
 from hids.bench.runner import L2_FILE, atomic_write_parquet, compact_results
 from hids.bench.scheduler import run_parallel
@@ -30,7 +31,7 @@ from hids.paths import Paths
 from hids.report.leaderboard import write_leaderboards
 from hids.report.ranks import top_k_models
 
-EXPERIMENTS = ["E1", "E2", "E3", "E3C", "E4"]
+EXPERIMENTS = ["E1", "E2", "E3", "E3C", "E4", "L3"]
 DEFAULT_FEATURE_SETS = {"E1": ["F1", "F2", "F3", "F4", "F5"],
                         "E2": ["F1", "F2", "F3", "F4"],
                         "E3": ["F1", "F2", "F3", "F4", "F5"],
@@ -106,7 +107,10 @@ def _cmd_window(a, paths, cfg) -> int:
                 alias=load_alias_map() if a.experiment == "E4" else None)
             stores[dataset] = load_store(d_dir)
         for w in sizes:
-            parts[w].append(make_windows(stores[dataset], splits, w, cfg))
+            # restrict to this dataset's rows: experiments like L3 share traces across
+            # datasets, so a trace's split/role/dataset differ per dataset
+            parts[w].append(make_windows(
+                stores[dataset], splits.filter(pl.col("dataset") == dataset), w, cfg))
     for w in sizes:
         df = pl.concat(parts[w])
         if a.experiment == "E3C":  # control-pool stand-ins become the attack class
@@ -144,6 +148,19 @@ def _selected_models(a, paths: Paths, cfg: Config) -> list[str] | None:
 
 def _bench_args(a, paths, cfg, splits, timestamps_ok=True):
     datasets = sorted(splits["dataset"].unique().to_list())
+    if a.experiment == "L3":
+        # one run per held-out session x selected model at the model's best E3 config
+        k = a.top_k if a.top_k is not None else cfg.top_k_models
+        runs = l3_runs(compact_results(paths), datasets, k, cfg.seed, REGISTRY)
+        explicit = _csv(a.models)
+        if explicit:
+            unknown = [m for m in explicit if m not in REGISTRY]
+            if unknown:
+                raise SystemExit(f"unknown model(s): {unknown}")
+            wanted = set(explicit)
+            runs = [r for r in runs if r.model in wanted]
+        models = sorted({r.model for r in runs})
+        return runs, sorted({r.window_size for r in runs}), models
     models = _selected_models(a, paths, cfg)
     if models is None:
         models = list(REGISTRY)
@@ -194,8 +211,8 @@ def _bench_status(a, paths: Paths) -> int:
 def _cmd_bench(a, paths, cfg) -> int:
     if a.action == "status":
         return _bench_status(a, paths)
-    if a.top_k is not None and a.experiment != "E4":
-        print("error: --top-k applies to experiment E4 only", file=sys.stderr)
+    if a.top_k is not None and a.experiment not in ("E4", "L3"):
+        print("error: --top-k applies to experiments E4 and L3 only", file=sys.stderr)
         return 1
     repo = Path(hids.__file__).resolve().parents[1]
     version, dirty = code_version(repo)
@@ -205,8 +222,12 @@ def _cmd_bench(a, paths, cfg) -> int:
     splits = load_splits(paths, a.experiment)
     runs, sizes, models = _bench_args(a, paths, cfg, splits, _timestamps_ok(paths, splits))
     if not models:
-        print("error: no ok E1/E2 runs to pick E4 models from; run E1 and E2 first",
-              file=sys.stderr)
+        if a.experiment == "L3":
+            print("error: no ok E3 runs to pick L3 models from; run E3 first",
+                  file=sys.stderr)
+        else:
+            print("error: no ok E1/E2 runs to pick E4 models from; run E1 and E2 first",
+                  file=sys.stderr)
         return 1
     stale = [w for w in sizes if stale_windows(paths, a.experiment, w)]
     if stale:
@@ -217,7 +238,7 @@ def _cmd_bench(a, paths, cfg) -> int:
     fingerprint = _fingerprints(paths, a.experiment, sizes)
     save_plan(paths, a.experiment, runs, REGISTRY, version, fingerprint)
     if a.action == "plan":
-        if a.experiment == "E4" and not _csv(a.models):
+        if a.experiment in ("E4", "L3") and not _csv(a.models):
             print("models: " + ", ".join(models))
         _print_plan(runs, a.verbose)
         return 0
@@ -250,6 +271,12 @@ def _cmd_leak(a, paths, cfg) -> int:
         table = l1_table(paths, cfg, sizes)
         atomic_write_parquet(table, paths.results / L1_FILE)
         print(table.filter(pl.col("fold").is_null()))
+        return 0
+    if a.action == "l3":
+        table, summary = l3_table(paths)
+        atomic_write_parquet(table, paths.results / L3_FILE)
+        atomic_write_parquet(summary, paths.results / L3_SUMMARY_FILE)
+        print(summary)
         return 0
     raise ValueError(f"unknown leak check {a.action!r}")
 
@@ -331,7 +358,7 @@ def build_parser() -> argparse.ArgumentParser:
     cv.add_argument("session", help="session name under data/raw/local/, e.g. session_001")
     cv.set_defaults(fn=_cmd_collect_validate)
     lk = sub.add_parser("leak")
-    lk.add_argument("action", choices=["l1", "l2"])
+    lk.add_argument("action", choices=["l1", "l2", "l3"])
     lk.set_defaults(fn=_cmd_leak)
     sub.add_parser("report").set_defaults(fn=_cmd_report)
     return p

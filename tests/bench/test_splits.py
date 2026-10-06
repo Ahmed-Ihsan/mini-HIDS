@@ -51,7 +51,7 @@ def adfa_table():
 
 def local_table(n):
     return frame([mk(trace_id=f"l{i}", source="local", scenario="local",
-                     start_ts=100 + i * 10)
+                     session_id=f"session_{i:03d}", start_ts=100 + i * 10)
                   for i in range(n)][::-1])
 
 
@@ -226,6 +226,63 @@ def test_e4_split_directions():
     assert set(fwd.filter(pl.col("split") == "test")["trace_id"].str.slice(0, 1)) == {"v", "a"}
     assert set(bwd.filter(pl.col("split") != "test")["trace_id"].str.slice(0, 1)) == {"t", "v", "a"}
     assert set(bwd.filter(pl.col("split") == "test")["trace_id"].str.slice(0, 1)) == {"S"}
+
+
+def test_l3_split_every_session_held_out_once():
+    t, c = pl.concat([lidds_table(), local_table(5)]), cfg()
+    out = assign_splits(t, "L3", c)
+    assert out.columns == ["trace_id", "split", "role", "dataset"]
+    sessions = [(f"l{i}", f"session_{i:03d}") for i in range(5)]
+    sid_of = dict(sessions)
+    datasets = sorted(out["dataset"].unique().to_list())
+    assert datasets == [f"l3_{sid}" for _, sid in sessions]
+    ld_tv = set(split_lidds(t, c)
+                .filter(pl.col("split").is_in(["train", "val"])
+                        & pl.col("role").is_in(["normal", "attack"]))
+                .select("trace_id", "split", "role").iter_rows())
+    held_out = []
+    for d in datasets:
+        sub = out.filter(pl.col("dataset") == d)
+        held = sub.filter(pl.col("split") == "test")
+        assert held["role"].to_list() == ["normal"]
+        held_out.append(held["trace_id"][0])
+        assert d == f"l3_{sid_of[held_out[-1]]}"
+        rest = [t for t, _ in sessions if t != held_out[-1]]  # start_ts order
+        loc = sub.filter(pl.col("trace_id").str.starts_with("l"))
+        tr = loc.filter(pl.col("split") == "train")
+        va = loc.filter(pl.col("split") == "val")
+        assert sorted(tr["trace_id"].to_list()) == sorted(rest[:3])
+        assert sorted(va["trace_id"].to_list()) == rest[3:]
+        got = set(sub.select("trace_id", "split", "role").iter_rows())
+        assert {(i, s, r) for i, s, r in got if i.startswith("S")} == ld_tv
+        assert all(r in {"normal", "attack"} for _, _, r in got)
+    assert sorted(held_out) == [t for t, _ in sessions]
+
+
+def test_l3_needs_three_sessions():
+    with pytest.raises(InsufficientSessions, match="has 2 sessions"):
+        assign_splits(pl.concat([lidds_table(), local_table(2)]), "L3", cfg())
+    out = assign_splits(pl.concat([lidds_table(), local_table(3)]), "L3", cfg())
+    sub = out.filter(pl.col("dataset") == "l3_session_001")
+    loc = sub.filter(pl.col("trace_id").str.starts_with("l"))
+    assert loc.filter(pl.col("split") == "train").height == 1
+    assert loc.filter(pl.col("split") == "val").height == 1
+    assert loc.filter(pl.col("split") == "test")["trace_id"].to_list() == ["l1"]
+
+
+def test_l3_datasets_share_trace_set():
+    t, c = full_table(), cfg()
+    out = assign_splits(t, "L3", c)
+    ids = {d: set(out.filter(pl.col("dataset") == d)["trace_id"].to_list())
+           for d in out["dataset"].unique().to_list()}
+    assert len(ids) == 6 and len({frozenset(v) for v in ids.values()}) == 1
+    assert "control" not in out["role"].to_list()
+    assert not any(x.startswith(("tr", "va", "at")) for x in ids["l3_session_000"])
+    ld = split_lidds(t, c)
+    expected = set(ld.filter(pl.col("split").is_in(["train", "val"])
+                             & pl.col("role").is_in(["normal", "attack"]))["trace_id"])
+    expected |= {f"l{i}" for i in range(6)}
+    assert ids["l3_session_000"] == expected
 
 
 def test_e2_adfa_and_sorted():

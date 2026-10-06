@@ -88,15 +88,21 @@ def lib_versions() -> dict[str, str]:
 _COST_ORDER = {"fast": 0, "medium": 1, "slow": 2}
 
 
+def order_by_cost(runs: list[RunSpec], registry: dict) -> list[RunSpec]:
+    """Runs in cost order (fast < medium < slow), then experiment, then window size,
+    stable otherwise."""
+    return sorted(runs, key=lambda r: (_COST_ORDER[registry[r.model].cost],
+                                       r.experiment, r.window_size))
+
+
 def plan_runs(experiment: str, datasets: list[str], registry: dict, feature_sets: list[str],
               window_sizes: list[int], seed: int, *, timestamps_ok: bool = True) -> list[RunSpec]:
     """F5 is planned only when every source has usable timestamps; runs come in cost
-    order (fast < medium < slow), then experiment, then window size, stable otherwise."""
+    order (see order_by_cost)."""
     runs = [RunSpec(experiment, ds, m.name, fs, w, seed, m.paradigm, m.modality)
             for ds in datasets for m in registry.values() for fs in feature_sets
             if fs in m.inputs and (timestamps_ok or fs != "F5") for w in window_sizes]
-    return sorted(runs, key=lambda r: (_COST_ORDER[registry[r.model].cost],
-                                       r.experiment, r.window_size))
+    return order_by_cost(runs, registry)
 
 
 def save_plan(paths: Paths, experiment: str, runs: list[RunSpec], registry: dict,

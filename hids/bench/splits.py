@@ -144,7 +144,7 @@ def split_adfa(t: pl.DataFrame, cfg: Config) -> pl.DataFrame:
 
 
 def assign_splits(traces: pl.DataFrame,
-                  experiment: Literal["E1", "E2", "E3", "E3C", "E4"],
+                  experiment: Literal["E1", "E2", "E3", "E3C", "E4", "L3"],
                   cfg: Config) -> pl.DataFrame:
     if experiment == "E1":
         out = split_lidds(traces, cfg).filter(pl.col("role") != "control")
@@ -177,6 +177,34 @@ def assign_splits(traces: pl.DataFrame,
             ld.filter(pl.col("split") == "test").with_columns(
                 dataset=pl.lit("adfa_to_lidds")),
         ])
+    elif experiment == "L3":
+        # leave-one-session-out: one dataset per local session, which stands alone as
+        # the test split while every other session and the LID-DS train/val rows are
+        # shared by all datasets (ADR-0011)
+        loc = traces.filter(pl.col("source") == "local").sort(["start_ts", "trace_id"])
+        n = loc.height
+        if n < 3:
+            raise InsufficientSessions(
+                f"local has {n} sessions; L3 needs at least 3 so that holding one out "
+                f"leaves 1 train and 1 val session")
+        tids = loc["trace_id"].to_list()
+        sids = loc["session_id"].to_list()
+        ld = split_lidds(traces, cfg).filter(
+            pl.col("split").is_in(["train", "val"])
+            & pl.col("role").is_in(["normal", "attack"]))
+        ld_rows = list(ld.iter_rows())
+        # remaining sessions go to train/val by the local ratio (renormalised without
+        # the test share), at least one each
+        share = cfg.local_split[0] / (cfg.local_split[0] + cfg.local_split[1])
+        train_n = max(1, min(round(share * (n - 1)), n - 2))
+        rows: list[tuple[str, str, str, str]] = []
+        for held_tid, sid in zip(tids, sids):
+            rest = [i for i in tids if i != held_tid]
+            rows += [(i, "train", "normal", f"l3_{sid}") for i in rest[:train_n]]
+            rows += [(i, "val", "normal", f"l3_{sid}") for i in rest[train_n:]]
+            rows.append((held_tid, "test", "normal", f"l3_{sid}"))
+            rows += [(t, s, r, f"l3_{sid}") for t, s, r in ld_rows]
+        out = pl.DataFrame(rows, schema={**_OUT_SCHEMA, "dataset": pl.String}, orient="row")
     else:
         raise ValueError(f"unknown experiment {experiment!r}")
     return out.select("trace_id", "split", "role", "dataset").sort("trace_id")

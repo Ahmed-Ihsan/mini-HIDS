@@ -3,6 +3,8 @@
 L2 matches every ok E3 run to its E3C control rerun (same dataset, model, feature
 set, window size, seed); the control ROC-AUC becomes the host-leak score.
 L1 measures how separable local and LID-DS normal windows are by host origin alone.
+L3 reruns the per-modality top-k E3 models once per held-out local session and
+reports the FPR at tau_fpr on the held-out session's test windows.
 """
 from __future__ import annotations
 
@@ -15,12 +17,15 @@ from sklearn.metrics import balanced_accuracy_score, roc_auc_score
 from sklearn.model_selection import GroupKFold
 from sklearn.preprocessing import MaxAbsScaler, StandardScaler
 
+from hids.bench.provenance import RunSpec, order_by_cost
+from hids.bench.runner import compact_results
 from hids.config import Config
 from hids.features.build import FEATURE_INPUT, build_features
 from hids.features.store import SequenceStore, load_store, window_ts
 from hids.features.windows import load_windows, window_codes
-from hids.lineage import store_dir
+from hids.lineage import store_dir, windows_file
 from hids.paths import Paths
+from hids.report.ranks import best_config, top_k_models
 
 _L2_KEY = ["dataset", "model", "feature_set", "window_size", "seed"]
 
@@ -28,6 +33,13 @@ L1_FILE = Path("leakage") / "l1.parquet"
 
 _L1_SCHEMA = {"feature_set": pl.String, "window_size": pl.Int64, "fold": pl.Int64,
               "balanced_accuracy": pl.Float64, "roc_auc": pl.Float64}
+
+L3_FILE = Path("leakage") / "l3.parquet"
+L3_SUMMARY_FILE = Path("leakage") / "l3_summary.parquet"
+
+_L3_SCHEMA = {"model": pl.String, "modality": pl.String, "feature_set": pl.String,
+              "window_size": pl.Int64, "held_out_session": pl.String,
+              "n_windows": pl.Int64, "fpr": pl.Float64}
 
 
 def l2_table(runs: pl.DataFrame, cfg: Config) -> pl.DataFrame:
@@ -100,3 +112,49 @@ def l1_table(paths: Paths, cfg: Config, window_sizes: list[int],
              .with_columns(pl.lit(None, dtype=pl.Int64).alias("fold"))
              .select(list(_L1_SCHEMA)).sort("feature_set", "window_size"))
     return pl.concat([folds, means], how="vertical")
+
+
+def l3_runs(e3_runs: pl.DataFrame, datasets: list[str], k: int, seed: int,
+            registry: dict) -> list[RunSpec]:
+    """L3 (SPEC section 9.2): the per-modality top-k models from E3, rerun once per
+    dataset at that model's best E3 configuration; models without an ok E3 run
+    (hence no best configuration) are skipped."""
+    runs: list[RunSpec] = []
+    top = top_k_models(e3_runs, ["E3"], k)
+    for model in top["tabular"] + top["sequence"]:
+        best = best_config(e3_runs, "E3", model)
+        if best is None:
+            continue
+        fs, w = best
+        m = registry[model]
+        runs += [RunSpec("L3", ds, model, fs, w, seed, m.paradigm, m.modality)
+                 for ds in datasets]
+    return order_by_cost(runs, registry)
+
+
+def l3_table(paths: Paths) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """One row per ok L3 run with the FPR at the run's tau_fpr over the held-out
+    session's test windows (from the saved per-run scores plus the L3 window file),
+    plus one summary row per model with the max and median FPR."""
+    runs = (compact_results(paths)
+            .filter((pl.col("experiment") == "L3") & (pl.col("status") == "ok")))
+    rows = []
+    for r in runs.iter_rows(named=True):
+        windows = load_windows(paths, "L3", r["window_size"], dataset=r["dataset"])
+        test = windows.filter((pl.col("split") == "test")
+                              & (pl.col("source") == "local"))
+        scores = pl.read_parquet(paths.results / "scores" / f"{r['run_id']}.parquet")
+        flagged = (test.join(scores, on="window_id")
+                   .filter(pl.col("score") >= r["thr_fpr"]).height)
+        rows.append({
+            "model": r["model"], "modality": r["modality"],
+            "feature_set": r["feature_set"], "window_size": r["window_size"],
+            "held_out_session": r["dataset"].removeprefix("l3_"),
+            "n_windows": test.height,
+            "fpr": flagged / test.height if test.height else None})
+    per_run = pl.DataFrame(rows, schema=_L3_SCHEMA).sort(
+        "model", "feature_set", "window_size", "held_out_session")
+    summary = (per_run.group_by("model", "modality")
+               .agg(fpr_max=pl.col("fpr").max(), fpr_median=pl.col("fpr").median())
+               .sort("model"))
+    return per_run, summary

@@ -14,8 +14,8 @@ Branch: `feat/phase1-plan3` (from `master` @ `616c687`).
 | 7 E3C + L2 | committed | see log |
 | 8 L1 + shuffled-label self-test | committed | see log |
 | 9 E4 + alias map | committed | see log |
-| 10 L3 | in progress | |
-| 11 L4 | queued | |
+| 10 L3 | committed | see log |
+| 11 L4 | in progress | |
 | 12 HTML report | queued | |
 | 13 Plan 3 e2e smoke | queued | |
 | 14 Sessions + E3/E3C/L1–L4 (M3) | blocked — LID-DS download, ≥ 5 sessions | |
@@ -32,5 +32,6 @@ Branch: `feat/phase1-plan3` (from `master` @ `616c687`).
 - **Task 7** — `assign_splits("E3C")` (LID-DS attacks dropped, control → role attack), `relabel_control` before capping, `hids/bench/leakage.py::l2_table`, `hids leak l2` → `results/leakage/l2.parquet`, `host_leak_score`/`leak_flag` result keys filled by `compact_results` (also in `runs_history.parquet`). Planted-leak self-test: E3C ROC-AUC 1.0 with the marker → flagged; without → 0.5 → not flagged. Accepted rulings: an ok E3 run with null ROC-AUC is flagged (unverifiable); `L2_FILE` constant in runner. Note: re-running E3 creates new run_ids, so `hids leak l2` must be re-run after any E3 rerun. 467 passed, 2 xfailed.
 - **Task 8** — `l1_fold_scores` / `l1_table` (GroupKFold by trace, fold-local `build_features`, scaler by sparsity, balanced LR), `hids leak l1` → `results/leakage/l1.parquet` (mean rows have `fold = null`), config `l1_folds`. Planted marker → ROC-AUC 1.0; identical distributions → 0.5; train-only fitting checked by a `build_features` spy. Shuffled-label self-test on a new `big_ctx` fixture (302 test windows, prevalence 0.44): `sk_logreg_l2` and `pyod_iforest` within 0.1 of prevalence. OpenCode's manual CLI smoke caught a missing import in `l1_table` (fixed). 472 passed, 2 xfailed; suite wall-clock rose to ~9 min.
 - **Task 9** — `configs/syscall_alias_map.yaml` (34 entries), `load_alias_map` in `hids/config.py`, `assign_splits("E4")` (`lidds_to_adfa`, `adfa_to_lidds`; control excluded; disjoint), alias applied by `write_store` for E4 only, `--top-k` (E4: union of top-k per modality over E1+E2; `--models` overrides), SPEC §9.1 paragraph. OpenCode's error-path test caught `[] or list(REGISTRY)` swallowing an empty top-k selection (fixed). Accepted as delivered. 477 passed, 2 xfailed.
+- **Task 10** — `assign_splits("L3")` (dataset `l3_<session_id>` per local session; held-out → test; rest train/val by renormalised ratio; LID-DS train/val normal+attack shared; < 3 sessions → `InsufficientSessions`), `order_by_cost` factored out of `plan_runs`, `l3_runs`, `l3_table` + `hids leak l3` (`l3.parquet`, `l3_summary.parquet`), `bench plan|run --experiment L3 [--top-k]`. Important fix by OpenCode found while verifying store linking: `_cmd_window` passed the full split table to `make_windows`, which keys split/role by `trace_id` only — wrong for L3, where every dataset shares traces; now each dataset's windows use its own split rows (E1–E4 unchanged: their datasets never share traces). CLI test plans exactly n_sessions × selected models and checks 1 real store + 4 links. 484 passed, 2 xfailed.
 
 ## Needs your eyes
