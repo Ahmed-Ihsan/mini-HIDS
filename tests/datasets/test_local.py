@@ -326,3 +326,25 @@ def test_local_ingest_writes_parts(tmp_path):
     assert per_trace["lo"].to_list() == [0, 0] and per_trace["hi"].to_list() == [299, 299]
     assert per_trace["n"].to_list() == [300, 300]
     assert (per_trace["n"] == per_trace["n_unique"]).all()
+
+
+def test_sysdig_text_mounts_absolute_dir(monkeypatch, tmp_path):
+    """A relative capture path must not reach podman: `-v data/raw/...:/in` would be
+    parsed as a named volume and fail."""
+    calls = {}
+
+    class FakePopen:
+        def __init__(self, argv, **kw):
+            calls["argv"] = argv
+            self.stdout = iter([])
+            self.stderr = type("E", (), {"read": lambda s: ""})()
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(subprocess, "Popen", FakePopen)
+    (tmp_path / "sess").mkdir()
+    monkeypatch.chdir(tmp_path)
+    list(scap_to_text(Path("sess") / "capture-000.scap.gz", "img:1"))
+    mount = calls["argv"][calls["argv"].index("-v") + 1]
+    assert mount == f"{tmp_path / 'sess'}:/in:ro,Z"

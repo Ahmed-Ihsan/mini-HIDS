@@ -144,7 +144,8 @@ def iter_merged_batches(
 
 
 def sysdig_text(path: Path, image: str, fmt: str) -> Iterator[str]:
-    path = Path(path)
+    # absolute: podman reads a relative "-v dir:..." source as a named volume
+    path = Path(path).resolve()
     argv = ["podman", "run", "--rm", "--entrypoint", "sysdig",
             "-v", f"{path.parent}:/in:ro,Z", image,
             "-r", f"/in/{path.name}", "-p", fmt]
