@@ -157,8 +157,10 @@ def false_alarms_per_hour(test: pl.DataFrame, scores, thr: float, sessions: pl.D
     alarms = merge_alarms(local_neg).with_columns(
         block=pl.col("start_ts") // _LOCAL_BLOCK_NS).group_by("trace_id", "block").len()
     hours = _block_hours(sessions)
+    # group_by/join output order is not stable; the bootstrap resamples by position
     per = (hours.join(alarms, on=["trace_id", "block"], how="left")
-           .with_columns(len=pl.col("len").cast(pl.Float64).fill_null(0.0)))
+           .with_columns(len=pl.col("len").cast(pl.Float64).fill_null(0.0))
+           .sort("trace_id", "block"))
     den = per["hours"].to_numpy()
     if not den.sum() > 0:
         return dict(_FA_NONE)

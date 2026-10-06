@@ -184,3 +184,20 @@ def test_fa_per_hour_none_without_local():
     test = pl.DataFrame([_win("l", 1, 0, 10, 0, source="lidds")])
     fa = false_alarms_per_hour(test, [1.0], 0.5, _sessions([]), 10, 0)
     assert fa == {"fa_per_hour": None, "ci_low": None, "ci_high": None}
+
+
+def test_fa_per_hour_ci_independent_of_row_order():
+    """The CI resamples blocks by position, so block order must be canonical."""
+    blk = 600_000_000_000
+    wins = [_win(t, 1, i * 10, i * 10 + 10, i * blk) for t in ("a", "b", "c") for i in range(3)]
+    scores = [1.0 if i % 2 else 0.0 for i in range(len(wins))]
+    sess = _sessions([(t, 0, 1800.0, 1.0) for t in ("a", "b", "c")])
+    ref = false_alarms_per_hour(pl.DataFrame(wins), scores, 0.5, sess, 200, 3)
+    rng = np.random.default_rng(0)
+    for _ in range(5):
+        perm = rng.permutation(len(wins))
+        got = false_alarms_per_hour(pl.DataFrame([wins[i] for i in perm]),
+                                    [scores[i] for i in perm], 0.5,
+                                    sess.sample(fraction=1.0, shuffle=True, seed=int(perm[0])),
+                                    200, 3)
+        assert got == ref
