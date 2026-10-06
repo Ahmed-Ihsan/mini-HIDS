@@ -14,6 +14,7 @@ from hids.bench.runner import compact_results
 from hids.bench.scheduler import run_parallel
 from hids.bench.splits import assign_splits, load_splits, save_splits
 from hids.bench.worker import JobContext
+from hids.collect.validate import main as validate_main
 from hids.config import load_config
 from hids.datasets.adfa import verify_adfa
 from hids.datasets.common import read_events
@@ -200,6 +201,10 @@ def _cmd_report(a, paths, cfg) -> int:
     return 0
 
 
+def _cmd_collect_validate(a, paths, cfg) -> int:
+    return validate_main([str(paths.raw / "local" / a.session)])
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="hids")
     p.add_argument("--root", type=Path, default=None)
@@ -228,6 +233,11 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--verbose", action="store_true")
     b.add_argument("--allow-dirty", action="store_true")
     b.set_defaults(fn=_cmd_bench)
+    c = sub.add_parser("collect")
+    csub = c.add_subparsers(dest="action", required=True)
+    cv = csub.add_parser("validate")
+    cv.add_argument("session", help="session name under data/raw/local/, e.g. session_001")
+    cv.set_defaults(fn=_cmd_collect_validate)
     sub.add_parser("report").set_defaults(fn=_cmd_report)
     return p
 

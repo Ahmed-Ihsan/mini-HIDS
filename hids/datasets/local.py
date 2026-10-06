@@ -51,16 +51,21 @@ def parse_sysdig_line(line: str) -> dict | None:
         return None
 
 
-def scap_to_text(path: Path, image: str) -> Iterator[str]:
+def sysdig_text(path: Path, image: str, fmt: str) -> Iterator[str]:
     path = Path(path)
-    argv = ["podman", "run", "--rm", "-v", f"{path.parent}:/in:ro,Z", image,
-            "sysdig", "-r", f"/in/{path.name}", "-p", SYSDIG_FORMAT]
+    argv = ["podman", "run", "--rm", "--entrypoint", "sysdig",
+            "-v", f"{path.parent}:/in:ro,Z", image,
+            "-r", f"/in/{path.name}", "-p", fmt]
     proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     for line in proc.stdout:
         yield line.rstrip("\n")
     err = proc.stderr.read()
     if proc.wait() != 0:
         raise RuntimeError(f"sysdig failed for {path}: {err}")
+
+
+def scap_to_text(path: Path, image: str) -> Iterator[str]:
+    yield from sysdig_text(path, image, SYSDIG_FORMAT)
 
 
 def _read_manifest(session: Path) -> dict | None:

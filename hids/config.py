@@ -45,6 +45,8 @@ class Config:
     sysdig_snaplen: int
     session_minutes: int
     sysdig_image: str
+    drop_warn_pct: float
+    profile: str
     non_syscall_events: frozenset[str]
 
 

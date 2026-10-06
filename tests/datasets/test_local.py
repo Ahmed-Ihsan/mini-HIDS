@@ -96,8 +96,9 @@ def test_scap_to_text_command(monkeypatch, tmp_path):
     monkeypatch.setattr(subprocess, "Popen", FakePopen)
     out = list(scap_to_text(tmp_path / "capture-000.scap", "img:1"))
     assert out == ["a", "b"]
-    assert calls["argv"] == ["podman", "run", "--rm", "-v", f"{tmp_path}:/in:ro,Z", "img:1",
-                             "sysdig", "-r", "/in/capture-000.scap", "-p", SYSDIG_FORMAT]
+    assert calls["argv"] == ["podman", "run", "--rm", "--entrypoint", "sysdig",
+                             "-v", f"{tmp_path}:/in:ro,Z", "img:1",
+                             "-r", "/in/capture-000.scap", "-p", SYSDIG_FORMAT]
 
 
 def test_scap_to_text_failure(monkeypatch, tmp_path):

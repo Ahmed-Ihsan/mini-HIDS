@@ -8,6 +8,7 @@ def test_defaults_loaded():
     assert cfg.fpr_quantile == 0.99 and cfg.attack_split == (0.4, 0.2, 0.4)
     assert cfg.local_split == (0.6, 0.2, 0.2)
     assert cfg.timeouts_s == {"fast": 900, "medium": 3600, "slow": 10800}
+    assert cfg.drop_warn_pct == 1.0 and cfg.profile == "workstation-default"
     assert {"switch", "procexit", "signaldeliver"} <= cfg.non_syscall_events
 
 
