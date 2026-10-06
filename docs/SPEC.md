@@ -143,6 +143,8 @@ Per trace: raw events read, non-syscall events dropped, merged pairs, unmatched 
 4. Assign `event_idx` by (timestamp, original order) within the trace.
 5. Write Parquet partitions; categorical columns for `syscall`, `comm`, `exe`.
 
+For local traces `event_idx` follows the merged stream order (ingest runs in bounded batches): a long-blocking call's row appears where its exit was read, and per-thread order is exact.
+
 ### 5.2 Local (`sysdig -r` over each capture file)
 Output format: `%evt.rawtime %proc.pid %thread.tid %proc.ppid %proc.name %proc.exepath %evt.type %evt.dir %evt.rawres`.
 Labels: `label = 0`, `label_source = assumed_normal_local`.

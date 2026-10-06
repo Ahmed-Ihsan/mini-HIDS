@@ -19,6 +19,7 @@ from hids.datasets.common import (
     TRACE_SCHEMA,
     IngestStats,
     write_trace_events,
+    write_trace_part,
 )
 from hids.datasets.lidds import iter_lidds
 from hids.datasets.local import iter_local, scap_to_text
@@ -63,19 +64,19 @@ def ingest_source(
         raise IngestFailed(f"{source}: raw directory not found: {root}")
     paths.ensure()
     drop = cfg.non_syscall_events
+    staging = paths.events / f".{source}.staging"
+    shutil.rmtree(staging, ignore_errors=True)
+    stage_paths = types.SimpleNamespace(events=staging)
     if source == "adfa":
         it = iter_adfa(root, load_i386_table())
     elif source == "lidds":
         it = iter_lidds(root, drop)
     elif source == "local":
         tt = to_text or functools.partial(scap_to_text, image=cfg.sysdig_image)
-        it = iter_local(root, drop, tt)
+        it = iter_local(root, drop, tt, cfg.ingest_batch_lines,
+                        functools.partial(write_trace_part, stage_paths))
     else:
         raise ValueError(f"unknown source: {source}")
-
-    staging = paths.events / f".{source}.staging"
-    shutil.rmtree(staging, ignore_errors=True)
-    stage_paths = types.SimpleNamespace(events=staging)
 
     seen: set[str] = set()
     trace_rows: list[dict] = []
@@ -90,11 +91,14 @@ def ingest_source(
             seen.add(tid)
             err = td.stats.error
             stat_rows.append({"source": source, **dataclasses.asdict(td.stats)})
-            if err is None and td.events is not None:
-                write_trace_events(stage_paths, td.events)
+            if err is None and (td.events is not None or td.parts_written > 0):
+                if td.events is not None:
+                    write_trace_events(stage_paths, td.events)
+                    events += td.events.height
+                else:
+                    events += td.stats.final_events
                 trace_rows.append({c: td.trace.get(c) for c in TRACE_COLUMNS})
                 ok += 1
-                events += td.events.height
             elif err in SKIPPED_ERRORS:
                 pass
             else:

@@ -65,6 +65,7 @@ class TraceData:
     events: pl.DataFrame | None
     trace: dict
     stats: IngestStats
+    parts_written: int = 0
 
 
 @dataclass
@@ -93,15 +94,36 @@ def conform_events(df: pl.DataFrame) -> pl.DataFrame:
     return df
 
 
-def write_trace_events(paths: Paths, df: pl.DataFrame) -> Path:
+def _session_of(df: pl.DataFrame) -> tuple[str, str, str]:
     row = df.select("source", "scenario", "session_id").unique()
     if row.height != 1:
         raise ValueError("df must contain exactly one (source, scenario, session_id)")
-    source, scenario, session_id = row.row(0)
+    return row.row(0)
+
+
+def write_trace_events(paths: Paths, df: pl.DataFrame) -> Path:
+    source, scenario, session_id = _session_of(df)
     out = paths.events / source / scenario / f"{session_id}.parquet"
     out.parent.mkdir(parents=True, exist_ok=True)
     df.write_parquet(out)
     return out
+
+
+def write_trace_part(paths: Paths, df: pl.DataFrame, part: int) -> Path:
+    source, scenario, session_id = _session_of(df)
+    out = paths.events / source / scenario / f"{session_id}.part-{part:05d}.parquet"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    df.write_parquet(out)
+    return out
+
+
+def trace_event_files(paths: Paths, source: str, scenario: str, session_id: str) -> list[Path]:
+    """A trace's event files: the single file if present, else its sorted parts."""
+    d = paths.events / source / scenario
+    single = d / f"{session_id}.parquet"
+    if single.exists():
+        return [single]
+    return sorted(d.glob(f"{session_id}.part-*.parquet"))
 
 
 def read_events(paths: Paths, source: str | None = None, scenario: str | None = None) -> pl.LazyFrame:

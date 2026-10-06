@@ -2,7 +2,8 @@ import polars as pl
 import pytest
 
 from hids.datasets.common import (
-    EVENT_COLUMNS, SOURCE_META, conform_events, make_trace_id, read_events, write_trace_events,
+    EVENT_COLUMNS, SOURCE_META, conform_events, make_trace_id, read_events, trace_event_files,
+    write_trace_events, write_trace_part,
 )
 from hids.paths import Paths
 
@@ -46,6 +47,20 @@ def test_events_roundtrip(tmp_path):
     assert path == tmp_path / "data/processed/events/lidds/S1/r1.parquet"
     assert read_events(p, source="lidds").collect().equals(df)
     assert read_events(p, source="lidds", scenario="S1").collect().equals(df)
+
+
+def test_trace_event_files_single_and_parts(tmp_path):
+    p = Paths(tmp_path); p.ensure()
+    df = conform_events(_row())
+    single = write_trace_events(p, df)
+    assert trace_event_files(p, "lidds", "S1", "r1") == [single]
+    single.unlink()
+    part0 = write_trace_part(p, df, 0)
+    part1 = write_trace_part(p, df, 1)
+    assert part0.name == "r1.part-00000.parquet" and part1.name == "r1.part-00001.parquet"
+    assert trace_event_files(p, "lidds", "S1", "r1") == [part0, part1]
+    assert trace_event_files(p, "lidds", "S1", "missing") == []
+    assert read_events(p, source="lidds").collect().height == 2
 
 
 def test_ensure_mode(tmp_path):

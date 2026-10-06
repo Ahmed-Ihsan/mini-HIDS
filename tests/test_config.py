@@ -9,7 +9,7 @@ def test_defaults_loaded():
     assert cfg.local_split == (0.6, 0.2, 0.2)
     assert cfg.timeouts_s == {"fast": 900, "medium": 3600, "slow": 10800}
     assert cfg.drop_warn_pct == 1.0 and cfg.profile == "workstation-default"
-    assert cfg.capture_file_mb == 1000
+    assert cfg.capture_file_mb == 1000 and cfg.ingest_batch_lines == 5_000_000
     assert {"switch", "procexit", "signaldeliver"} <= cfg.non_syscall_events
 
 

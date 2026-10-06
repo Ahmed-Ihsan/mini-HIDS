@@ -45,6 +45,7 @@ class Config:
     sysdig_snaplen: int
     session_minutes: int
     capture_file_mb: int
+    ingest_batch_lines: int
     sysdig_image: str
     drop_warn_pct: float
     profile: str
