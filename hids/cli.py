@@ -46,7 +46,9 @@ def _csv(s: str | None, cast=str) -> list | None:
 
 def _saved_sizes(paths: Paths, exp: str) -> list[int]:
     d = paths.windows / exp
-    return sorted(int(f.stem.split("=")[1]) for f in d.glob("w=*.parquet")) if d.is_dir() else []
+    # skip the w=<size>.caps.parquet sidecar (same filter as the report's datasets section)
+    return sorted(int(f.stem.split("=")[1]) for f in d.glob("w=*.parquet")
+                  if not f.name.endswith(".caps.parquet")) if d.is_dir() else []
 
 
 def _cmd_data_verify(a, paths, cfg) -> int:

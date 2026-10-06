@@ -17,7 +17,7 @@ Branch: `feat/phase1-plan3` (from `master` @ `616c687`).
 | 10 L3 | committed | see log |
 | 11 L4 | committed | see log |
 | 12 HTML report | committed | see log |
-| 13 Plan 3 e2e smoke | in progress | |
+| 13 Plan 3 e2e smoke | committed | see log |
 | 14 Sessions + E3/E3C/L1–L4 (M3) | blocked — LID-DS download, ≥ 5 sessions | |
 | 15 E4 + final report (M4) | blocked — E1 | |
 
@@ -35,5 +35,6 @@ Branch: `feat/phase1-plan3` (from `master` @ `616c687`).
 - **Task 10** — `assign_splits("L3")` (dataset `l3_<session_id>` per local session; held-out → test; rest train/val by renormalised ratio; LID-DS train/val normal+attack shared; < 3 sessions → `InsufficientSessions`), `order_by_cost` factored out of `plan_runs`, `l3_runs`, `l3_table` + `hids leak l3` (`l3.parquet`, `l3_summary.parquet`), `bench plan|run --experiment L3 [--top-k]`. Important fix by OpenCode found while verifying store linking: `_cmd_window` passed the full split table to `make_windows`, which keys split/role by `trace_id` only — wrong for L3, where every dataset shares traces; now each dataset's windows use its own split rows (E1–E4 unchanged: their datasets never share traces). CLI test plans exactly n_sessions × selected models and checks 1 real store + 4 links. 484 passed, 2 xfailed.
 - **Task 11** — `l4_table` (best F5 vs best F1–F4 PR-AUC per E3 model, delta, F5's L1 mean ROC-AUC at the best F5 window), `hids leak l4` → `l4.parquet`, CLI test. Orchestrator tweak: OpenCode's local `_best` duplicated `ranks.best_config`'s tie-break rule; both now use `ranks.best_run`. 488 passed, 2 xfailed (targeted tests re-run after the refactor).
 - **Task 12** — `hids/report/html.py` (`render_report`/`write_report`: eight sections in order, inline light/dark CSS, no JS, escaped values, "not run" fallbacks), `write_rank_matrix` (wide CSV, E3C/L3 excluded), leaderboard `leak_marker`, `hids report` writes all three. Orchestrator changes: HTML leaderboards and compute table also exclude E3C/L3 (E3C's attack class is relabelled control normals; L3 has no attacks) with a test; datasets section shows window counts per window size instead of a sum over sizes; leaderboard rows show the best config (window, feature set). Checked visually on the real E2 results. 494 passed + new report test.
+- **Task 13** — `tests/e2e/test_plan3.py` (synthetic data through ingest with 50-line batches, E1/E2/E3/E3C/E4/L3, `leak l1–l4`, `report`; asserts leak flags and FA/hour on E3 rows, all leakage files, report files and section order, one L3 dataset per session); 84 s wall-clock. Production bug it found: `_saved_sizes` globbed `w=*.parquet` and also matched the `w=<size>.caps.parquet` sidecar, so every `bench plan|run` without `--window-sizes` crashed after Task 4 — fixed, unit test `test_bench_defaults_to_saved_sizes_ignoring_caps`. Full suite 497 passed, 2 xfailed (re-run by orchestrator). **All Plan 3 coding tasks are committed.**
 
 ## Needs your eyes

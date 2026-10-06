@@ -278,6 +278,20 @@ def test_bench_status_remaining(tmp_path, monkeypatch, capsys):
     assert "ok: 4" in out and "remaining: 3" in out  # planned 7 - 4 fast executed
 
 
+def test_bench_defaults_to_saved_sizes_ignoring_caps(tmp_path, monkeypatch, capsys):
+    """`window` also writes a w=<size>.caps.parquet sidecar; bench must not parse it
+    as a window size when no --window-sizes is given."""
+    r = _adfa_pipeline(tmp_path, monkeypatch)
+    assert main(r + ["window", "--experiment", "E2", "--window-sizes", "100"]) == 0
+    assert (Paths(tmp_path).windows / "E2" / "w=100.caps.parquet").exists()
+    capsys.readouterr()
+    code = main(r + ["bench", "plan", "--experiment", "E2", "--models", "seq_stide",
+                     "--feature-sets", "F4"])
+    out = capsys.readouterr()
+    assert code == 0, out.err
+    assert out.out.splitlines()[0] == "1 runs"
+
+
 def test_only_fast(tmp_path, monkeypatch, capsys):
     r = _adfa_pipeline(tmp_path, monkeypatch)
     assert main(r + ["window", "--experiment", "E2", "--window-sizes", "100"]) == 0
