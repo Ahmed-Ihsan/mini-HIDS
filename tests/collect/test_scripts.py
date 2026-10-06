@@ -31,9 +31,11 @@ def test_record_usage_errors():
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="the root check needs a non-root user")
 def test_record_requires_root():
+    local = REPO / "data" / "raw" / "local"
+    existed = local.exists()  # real recordings may have created it already
     r = run_record("session_001", "--activities", "smoke")
     assert r.returncode == 2
-    assert not (REPO / "data" / "raw" / "local").exists()
+    assert local.exists() == existed  # the root check comes before any mkdir
 
 
 def test_record_argv_from_config():

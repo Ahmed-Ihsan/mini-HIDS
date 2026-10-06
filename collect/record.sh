@@ -100,6 +100,11 @@ if [[ -e $DIR ]]; then
   exit 3
 fi
 
+# Create data/raw/local as the invoking user: a root-owned 0700 parent would lock the
+# user out of every session (validation and ingest run unprivileged).
+sudo -u "#${SUDO_UID}" mkdir -p "$PROJECT/data/raw/local"
+chmod 0700 "$PROJECT/data/raw/local"
+
 umask 077
 mkdir -p "$DIR"
 chmod 0700 "$DIR"
