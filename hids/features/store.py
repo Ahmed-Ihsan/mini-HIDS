@@ -5,12 +5,17 @@ import hashlib
 import json
 import os
 import shutil
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 import polars as pl
+
+from hids.datasets.common import trace_event_files
+from hids.paths import Paths
+
+_HASH_CHUNK = 1 << 20
 
 
 @dataclass
@@ -58,6 +63,14 @@ def build_store(events: pl.LazyFrame, trace_ids: Collection[str]) -> SequenceSto
     return store
 
 
+def _replace_target(d: Path) -> None:
+    """Clear d (or a symlink pointing at a store) so os.replace can move tmp into place."""
+    if d.is_symlink():
+        d.unlink()
+    elif d.exists():
+        shutil.rmtree(d)
+
+
 def save_store(store: SequenceStore, d: Path) -> str:
     """Persist a store as memory-mappable .npy arrays plus index/metadata; returns the
     content hash over the arrays, the index file and the codebook."""
@@ -99,8 +112,96 @@ def save_store(store: SequenceStore, d: Path) -> str:
     meta = {"codebook": store.codebook, "trace_meta": store.trace_meta,
             "content_hash": h.hexdigest()}
     (tmp / "meta.json").write_text(json.dumps(meta, sort_keys=True))
-    if d.exists():
-        shutil.rmtree(d)
+    _replace_target(d)
+    os.replace(tmp, d)
+    return meta["content_hash"]
+
+
+def link_store(src: Path, dst: Path) -> None:
+    """Point dst at an already-written store through a relative symlink (no copy)."""
+    src, dst = Path(src), Path(dst)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    _replace_target(dst)
+    os.symlink(os.path.relpath(src, dst.parent), dst)
+
+
+def _stream_codebook(files: list[Path], alias: Mapping[str, str] | None) -> list[str]:
+    if not files:
+        return []
+    expr = pl.col("syscall").replace(alias) if alias else pl.col("syscall")
+    lf = pl.scan_parquet([str(f) for f in files])
+    return sorted(lf.select(expr.unique().drop_nulls()).collect()["syscall"].to_list())
+
+
+def write_store(paths: Paths, trace_ids: Collection[str], d: Path,
+                alias: Mapping[str, str] | None = None) -> str:
+    """Stream a store trace by trace straight into memory-mapped .npy files: peak memory
+    is one trace. Writes the same layout, arrays and content hash as
+    save_store(build_store(...)) for the same input."""
+    d = Path(d)
+    tmp = d.parent / (d.name + ".tmp")
+    tmp.mkdir(parents=True, exist_ok=True)
+    ids = sorted(set(trace_ids))
+    traces = pl.read_parquet(paths.traces_file).filter(pl.col("trace_id").is_in(ids))
+    place = {r["trace_id"]: (r["source"], r["scenario"], r["session_id"])
+             for r in traces.iter_rows(named=True)}
+    files = {t: trace_event_files(paths, *place[t]) for t in ids}
+    codebook = _stream_codebook([f for t in ids for f in files[t]], alias)
+    encode = {n: i for i, n in enumerate(codebook)}
+    total = sum(pl.scan_parquet(str(f)).select(pl.len()).collect().item()
+                for t in ids for f in files[t])
+    arrays = {name: np.lib.format.open_memmap(tmp / f"{name}.npy", mode="w+", dtype=dt,
+                                              shape=(total,))
+              for name, dt in (("codes", np.int32), ("labels", np.int8),
+                               ("event_idx", np.int64), ("ts", np.int64))}
+    index_rows: list[tuple] = []
+    trace_meta: dict[str, dict] = {}
+    pos = 0
+    for tid in ids:
+        df = pl.read_parquet([str(f) for f in files[tid]])
+        if alias:
+            df = df.with_columns(pl.col("syscall").replace(alias))
+        df = (df.with_columns(
+                  pl.col("tid").fill_null(-1).cast(pl.Int64).alias("_tid"),
+                  pl.col("syscall").replace_strict(encode, return_dtype=pl.Int32)
+                  .alias("_code"))
+              .drop("tid", "syscall").sort("_tid", "event_idx"))
+        at = df["attack_type"].drop_nulls()
+        ls = df["label_source"].drop_nulls()
+        trace_meta[tid] = {"source": place[tid][0], "scenario": place[tid][1],
+                           "session_id": place[tid][2],
+                           "attack_type": at[0] if at.len() else None,
+                           "label_source": ls[0] if ls.len() else None}
+        for (gtid,), g in df.group_by("_tid", maintain_order=True):
+            n = g.height
+            ts = g["timestamp"]
+            has = ts.null_count() != n
+            sl = slice(pos, pos + n)
+            arrays["codes"][sl] = g["_code"].to_numpy()
+            arrays["labels"][sl] = g["label"].to_numpy().astype(np.int8)
+            arrays["event_idx"][sl] = g["event_idx"].to_numpy().astype(np.int64)
+            arrays["ts"][sl] = ts.to_numpy().astype(np.int64) if has else 0
+            index_rows.append((tid, int(gtid), pos, n, has))
+            pos += n
+        del df
+    index = pl.DataFrame({
+        "trace_id": [r[0] for r in index_rows], "tid": [r[1] for r in index_rows],
+        "offset": [r[2] for r in index_rows], "length": [r[3] for r in index_rows],
+        "has_ts": [r[4] for r in index_rows],
+    }, schema={"trace_id": pl.String, "tid": pl.Int64, "offset": pl.Int64,
+               "length": pl.Int64, "has_ts": pl.Boolean})
+    index.write_parquet(tmp / "index.parquet")
+    h = hashlib.sha256()
+    for arr in arrays.values():
+        arr.flush()
+        for s in range(0, total, _HASH_CHUNK):
+            h.update(arr[s:s + _HASH_CHUNK].tobytes())
+    h.update((tmp / "index.parquet").read_bytes())
+    h.update(json.dumps(codebook, sort_keys=True).encode())
+    meta = {"codebook": codebook, "trace_meta": trace_meta, "content_hash": h.hexdigest()}
+    (tmp / "meta.json").write_text(json.dumps(meta, sort_keys=True))
+    del arrays
+    _replace_target(d)
     os.replace(tmp, d)
     return meta["content_hash"]
 

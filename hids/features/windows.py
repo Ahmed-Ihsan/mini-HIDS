@@ -23,63 +23,104 @@ _SCHEMA = {
 }
 
 
-def window_positions(n: int, w: int, min_partial: int,
-                     stride: int | None = None) -> list[tuple[int, int, bool]]:
+def window_positions_array(n: int, w: int, min_partial: int,
+                           stride: int | None = None,
+                           ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Window boundaries as (starts, ends, partial) int64/bool arrays (no per-window
+    Python objects)."""
     stride = w // 2 if stride is None else stride
     if stride < 1:
         raise ValueError(f"stride must be >= 1, got {stride}")
     floor = w // 4
     if n < w:
-        return [(0, n, True)] if n >= max(min_partial, floor) else []
-    out: list[tuple[int, int, bool]] = []
-    s = 0
-    while s + w <= n:
-        out.append((s, s + w, False))
-        s += stride
-    last_end = out[-1][1]
-    if n - last_end >= floor:
-        out.append((n - w, n, False))
-    return out
+        if n >= max(min_partial, floor):
+            return (np.array([0], np.int64), np.array([n], np.int64),
+                    np.array([True]))
+        empty: np.ndarray = np.empty(0, np.int64)
+        return empty, empty, np.empty(0, bool)
+    starts = np.arange(0, n - w + 1, stride, dtype=np.int64)
+    ends = starts + w
+    if n - int(ends[-1]) >= floor:
+        starts = np.append(starts, n - w)
+        ends = np.append(ends, n)
+    return starts, ends, np.zeros(len(starts), bool)
+
+
+def window_positions(n: int, w: int, min_partial: int,
+                     stride: int | None = None) -> list[tuple[int, int, bool]]:
+    starts, ends, partial = window_positions_array(n, w, min_partial, stride)
+    return list(zip(starts.tolist(), ends.tolist(), partial.tolist()))
 
 
 def make_windows(store: SequenceStore, splits: pl.DataFrame, w: int, cfg) -> pl.DataFrame:
     info = {r["trace_id"]: r for r in splits.iter_rows(named=True)}
-    rows = []
+    frames: list[pl.DataFrame] = []
     for (trace_id, tid) in sorted(store.seqs):
         if trace_id not in info:
             continue
         sp, meta, seq = info[trace_id], store.trace_meta[trace_id], store.seqs[(trace_id, tid)]
-        for s, e, partial in window_positions(len(seq.codes), w, cfg.partial_min_events,
-                                           int(w * cfg.stride_ratio)):
-            label = int(seq.labels[s:e].max())
-            rows.append({
-                "window_id": f"{trace_id}|{tid}|{s}|{w}",
-                "split": sp["split"], "role": sp["role"], "dataset": sp["dataset"],
-                "source": meta["source"], "scenario": meta["scenario"],
-                "session_id": meta["session_id"], "trace_id": trace_id, "tid": tid,
-                "start_idx": int(seq.event_idx[s]), "end_idx": int(seq.event_idx[e - 1]),
-                "start_ts": None if seq.ts is None else int(seq.ts[s]),
-                "end_ts": None if seq.ts is None else int(seq.ts[e - 1]),
-                "n_events": e - s, "is_partial": partial, "window_size": w,
-                "label": label,
-                "attack_type": meta["attack_type"] if label == 1 else None,
-                "label_source": meta["label_source"], "start_pos": s, "end_pos": e,
-            })
-    return pl.DataFrame(rows, schema=_SCHEMA)
+        starts, ends, partial = window_positions_array(
+            len(seq.codes), w, cfg.partial_min_events, int(w * cfg.stride_ratio))
+        if not len(starts):
+            continue
+        csum = np.concatenate(([0], np.cumsum(seq.labels, dtype=np.int64)))
+        variable = {
+            "start_pos": starts, "end_pos": ends, "is_partial": partial,
+            "start_idx": seq.event_idx[starts], "end_idx": seq.event_idx[ends - 1],
+            "label": ((csum[ends] - csum[starts]) > 0).astype(np.int8),
+            "n_events": ends - starts,
+        }
+        if seq.ts is not None:
+            variable["start_ts"] = seq.ts[starts]
+            variable["end_ts"] = seq.ts[ends - 1]
+        exprs = [
+            pl.concat_str([pl.lit(f"{trace_id}|{tid}|"),
+                           pl.col("start_pos").cast(pl.String),
+                           pl.lit(f"|{w}")]).alias("window_id"),
+            pl.lit(sp["split"], dtype=pl.String).alias("split"),
+            pl.lit(sp["role"], dtype=pl.String).alias("role"),
+            pl.lit(sp["dataset"], dtype=pl.String).alias("dataset"),
+            pl.lit(meta["source"], dtype=pl.String).alias("source"),
+            pl.lit(meta["scenario"], dtype=pl.String).alias("scenario"),
+            pl.lit(meta["session_id"], dtype=pl.String).alias("session_id"),
+            pl.lit(trace_id, dtype=pl.String).alias("trace_id"),
+            pl.lit(tid, dtype=pl.Int64).alias("tid"),
+            pl.lit(w, dtype=pl.Int64).alias("window_size"),
+            pl.when(pl.col("label") == 1).then(pl.lit(meta["attack_type"], dtype=pl.String))
+            .otherwise(pl.lit(None, dtype=pl.String)).alias("attack_type"),
+            pl.lit(meta["label_source"], dtype=pl.String).alias("label_source"),
+        ]
+        if seq.ts is None:
+            exprs += [pl.lit(None, dtype=pl.Int64).alias("start_ts"),
+                      pl.lit(None, dtype=pl.Int64).alias("end_ts")]
+        frames.append(pl.DataFrame(variable).with_columns(exprs).select(list(_SCHEMA)))
+    if not frames:
+        return pl.DataFrame(schema=_SCHEMA)
+    return pl.concat(frames, how="vertical")
 
 
-def cap_windows(windows: pl.DataFrame, max_per_session: int, seed: int) -> pl.DataFrame:
+def cap_windows(windows: pl.DataFrame, max_per_session: int,
+                seed: int) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """Downsample local windows to max_per_session per (session_id, split); returns the
+    kept rows (input order) plus one caps row per local (session_id, split) with the
+    pre-cap and kept counts."""
     rng = np.random.default_rng(seed)
     df = windows.with_row_index("_i")
     keep = np.ones(df.height, dtype=bool)
     loc = df.filter(pl.col("source") == "local")
     groups = sorted(loc.select("session_id", "split").unique().iter_rows())
+    caps = []
     for sid, sp in groups:
         idx = loc.filter((pl.col("session_id") == sid) & (pl.col("split") == sp))["_i"].to_numpy()
-        if len(idx) > max_per_session:
+        kept = len(idx)
+        if kept > max_per_session:
             chosen = rng.choice(idx, size=max_per_session, replace=False)
             keep[np.setdiff1d(idx, chosen)] = False
-    return df.filter(pl.Series(keep)).drop("_i")
+            kept = max_per_session
+        caps.append({"session_id": sid, "split": sp, "pre_cap": len(idx), "kept": kept})
+    return (df.filter(pl.Series(keep)).drop("_i"),
+            pl.DataFrame(caps, schema={"session_id": pl.String, "split": pl.String,
+                                       "pre_cap": pl.Int64, "kept": pl.Int64}))
 
 
 def window_codes(store: SequenceStore, windows: pl.DataFrame) -> list[np.ndarray]:
@@ -107,5 +148,9 @@ def save_windows(paths: Paths, experiment: str, w: int, df: pl.DataFrame,
     return p
 
 
-def load_windows(paths: Paths, experiment: str, w: int) -> pl.DataFrame:
-    return pl.read_parquet(windows_file(paths, experiment, w))
+def load_windows(paths: Paths, experiment: str, w: int,
+                 dataset: str | None = None) -> pl.DataFrame:
+    lf = pl.scan_parquet(windows_file(paths, experiment, w))
+    if dataset is not None:
+        lf = lf.filter(pl.col("dataset") == dataset)
+    return lf.collect()

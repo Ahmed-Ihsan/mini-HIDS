@@ -18,7 +18,7 @@ from polars.testing import assert_frame_equal
 import hids
 from hids.bench.provenance import RunSpec, code_version, data_fingerprint
 from hids.bench.scheduler import run_parallel
-from hids.bench.worker import JobContext
+from hids.bench.worker import JobContext, load_worker_context
 from hids.cli import main
 from hids.config import load_config
 from hids.lineage import (splits_file, splits_lineage_file, windows_file,
@@ -80,6 +80,17 @@ def _max_overlap(ivs: list[list[float]]) -> int:
 
 def test_watchdog_interval_default():
     assert load_config().watchdog_interval_s == 2
+
+
+def test_worker_context_loads_dataset_filtered_windows(tmp_path):
+    make_synthetic_raw(tmp_path / "data" / "raw")
+    argv = ["--root", str(tmp_path)]
+    assert main(argv + ["ingest", "adfa"]) == 0
+    assert main(argv + ["split", "--experiment", "E2"]) == 0
+    assert main(argv + ["window", "--experiment", "E2", "--window-sizes", "100"]) == 0
+    ctx = load_worker_context(_job(tmp_path), "adfa", 100)
+    assert set(ctx.windows[100]["dataset"].unique()) == {"adfa"}
+    assert set(ctx.stores) == {"adfa"} and ctx.stores["adfa"].codebook
 
 
 def test_exception_failed_batch_continues(tmp_path, monkeypatch):

@@ -35,6 +35,10 @@ def windows_lineage_file(paths: Paths, experiment: str, w: int) -> Path:
     return paths.windows / experiment / f"w={w}.lineage.json"
 
 
+def caps_file(paths: Paths, experiment: str, w: int) -> Path:
+    return paths.windows / experiment / f"w={w}.caps.parquet"
+
+
 def store_dir(paths: Paths, experiment: str, dataset: str) -> Path:
     return paths.processed / "stores" / experiment / dataset.replace("/", "__")
 

@@ -61,7 +61,7 @@ def load_worker_context(job: JobContext, dataset: str, window_size: int) -> RunC
     return RunContext(
         paths=paths, cfg=load_config(),
         stores={dataset: load_store(store_dir(paths, job.experiment, dataset))},
-        windows={window_size: load_windows(paths, job.experiment, window_size)},
+        windows={window_size: load_windows(paths, job.experiment, window_size, dataset)},
         traces=pl.read_parquet(paths.traces_file),
         registry=REGISTRY, code_version=job.code_version, is_dirty=job.is_dirty,
         fingerprint=dict(job.fingerprint), splits=splits,

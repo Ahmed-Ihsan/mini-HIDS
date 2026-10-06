@@ -18,13 +18,12 @@ from hids.bench.worker import JobContext
 from hids.collect.validate import main as validate_main
 from hids.config import Config, load_config
 from hids.datasets.adfa import verify_adfa
-from hids.datasets.common import read_events
 from hids.datasets.ingest import IngestFailed, ingest_source
 from hids.datasets.lidds import verify_lidds
-from hids.features.store import build_store, save_store
+from hids.features.store import SequenceStore, link_store, load_store, write_store
 from hids.features.windows import cap_windows, make_windows, save_windows
-from hids.lineage import (splits_file, splits_lineage_file, splits_stale, stale_windows,
-                          store_dir, windows_file, windows_lineage_file)
+from hids.lineage import (caps_file, splits_file, splits_lineage_file, splits_stale,
+                          stale_windows, store_dir, windows_file, windows_lineage_file)
 from hids.models.registry import REGISTRY
 from hids.paths import Paths
 from hids.report.leaderboard import write_leaderboards
@@ -83,18 +82,29 @@ def _cmd_window(a, paths, cfg) -> int:
         return 1
     splits = load_splits(paths, a.experiment)
     sizes = _csv(a.window_sizes, int) or cfg.window_sizes
-    events = read_events(paths)
+    datasets = sorted(splits["dataset"].unique().to_list())
+    ids_of = {d: sorted(splits.filter(pl.col("dataset") == d)["trace_id"].unique().to_list())
+              for d in datasets}
     store_hashes: dict[str, str] = {}
+    stores: dict[str, SequenceStore] = {}
     parts: dict[int, list[pl.DataFrame]] = {w: [] for w in sizes}
-    for dataset in sorted(splits["dataset"].unique().to_list()):
-        trace_ids = splits.filter(pl.col("dataset") == dataset)["trace_id"].to_list()
-        store = build_store(events, trace_ids)
-        store_hashes[dataset] = save_store(store, store_dir(paths, a.experiment, dataset))
+    for dataset in datasets:
+        twin = next((d for d in datasets
+                     if d < dataset and ids_of[d] == ids_of[dataset]), None)
+        d_dir = store_dir(paths, a.experiment, dataset)
+        if twin is not None:  # identical trace-id set: one physical store, links for the rest
+            link_store(store_dir(paths, a.experiment, twin), d_dir)
+            store_hashes[dataset] = store_hashes[twin]
+            stores[dataset] = stores[twin]
+        else:
+            store_hashes[dataset] = write_store(paths, ids_of[dataset], d_dir)
+            stores[dataset] = load_store(d_dir)
         for w in sizes:
-            parts[w].append(make_windows(store, splits, w, cfg))
+            parts[w].append(make_windows(stores[dataset], splits, w, cfg))
     for w in sizes:
-        df = cap_windows(pl.concat(parts[w]), cfg.max_windows_per_session, cfg.seed)
+        df, caps = cap_windows(pl.concat(parts[w]), cfg.max_windows_per_session, cfg.seed)
         save_windows(paths, a.experiment, w, df, store_hashes)
+        caps.write_parquet(caps_file(paths, a.experiment, w))
         print(f"w={w}: {df.height} windows")
     return 0
 
