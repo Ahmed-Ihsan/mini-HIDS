@@ -69,6 +69,15 @@ def test_synthetic_capture_with_excluded_process_is_invalid(tmp_path):
     assert on_disk["status"] == "invalid" and on_disk["checked_at"] is not None
 
 
+def test_no_capture_files_is_invalid_with_no_captures_warning(tmp_path):
+    d = write_session(tmp_path, {"total_events": 10, "dropped": 0, "drop_pct": 0.0})
+    (d / "capture-000.scap.gz").unlink()
+    m = validate_session(d, load_config(), "/p/.venv/", read=fake_read([]))
+    v = m["validation"]
+    assert v["status"] == "invalid" and v["excluded_events_found"] == 0
+    assert "no_captures" in v["warnings"]
+
+
 def test_clean_capture_valid_with_high_drops_warning(tmp_path):
     d = write_session(tmp_path, {"total_events": 2000, "dropped": 30, "drop_pct": 1.5})
     m = validate_session(d, load_config(), "/p/.venv/",

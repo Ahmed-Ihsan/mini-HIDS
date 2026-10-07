@@ -33,19 +33,24 @@ def validate_session(session_dir: Path, cfg: Config, venv_prefix: str,
                      read=sysdig_text) -> dict:
     session_dir = Path(session_dir)
     manifest = json.loads((session_dir / MANIFEST_NAME).read_text())
+    caps = sorted(session_dir.glob("capture-*.scap*"))
     excluded = 0
-    for cap in sorted(session_dir.glob("capture-*.scap*")):
+    for cap in caps:
         lines = read(cap, cfg.sysdig_image, VALIDATE_FORMAT)
         excluded += count_excluded(lines, manifest.get("recorder_container_id") or "",
                                    venv_prefix)
     drop_pct = (manifest.get("drops") or {}).get("drop_pct")
     warnings = []
+    if not caps:
+        # A session without capture files has nothing to validate (e.g. sysdig
+        # never wrote a capture) and must not pass as valid with 0 excluded.
+        warnings.append("no_captures")
     if drop_pct is None:
         warnings.append("drops_unknown")
     elif drop_pct > cfg.drop_warn_pct:
         warnings.append("high_drops")
     manifest["validation"] = {
-        "status": "invalid" if excluded else "valid",
+        "status": "invalid" if (excluded or not caps) else "valid",
         "excluded_events_found": excluded,
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "warnings": warnings,

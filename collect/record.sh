@@ -160,8 +160,14 @@ INTERRUPTED=0
 # the script continue to the normal finalisation below.
 trap 'INTERRUPTED=1; podman stop -t 10 hids-sysdig >/dev/null 2>&1 || true' INT TERM
 
-WAIT_RC=0
-podman wait hids-sysdig >/dev/null || WAIT_RC=$?
+# `podman wait` exits 0 whatever the container's exit code and prints that code
+# on stdout, so the code must be read from stdout. If podman wait itself fails
+# or prints anything but a plain integer (Ctrl-C reaches podman wait too, via
+# the INT trap above), the code is unknown and must not pass as success.
+WAIT_RC=1
+if WAIT_OUT=$(podman wait hids-sysdig) && [[ $WAIT_OUT =~ ^[0-9]+$ ]]; then
+  WAIT_RC=$WAIT_OUT
+fi
 podman logs hids-sysdig >"$DIR/sysdig.stderr" 2>&1 || true
 END_TIME=$(date --iso-8601=seconds)
 
@@ -187,6 +193,13 @@ for f in "${CAPS[@]}"; do
   mv "$f" "$DIR/capture-$(printf '%03d' "$i").scap.gz"
   i=$((i + 1))
 done
+
+# A run without a capture file (sysdig failed to write one, even after a clean
+# exit) must never reach validation: the manifest would mark it valid.
+if [[ ${#CAPS[@]} -eq 0 ]]; then
+  echo "record.sh: no capture file was written; stderr saved to $DIR/sysdig.stderr" >&2
+  exit 1
+fi
 
 "$PROJECT/.venv/bin/python" -m hids.collect.manifest write \
   --session-dir "$DIR" \
