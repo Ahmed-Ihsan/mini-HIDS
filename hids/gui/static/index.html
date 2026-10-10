@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>miniHids results</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%233B3FB6'/%3E%3Cpath d='M3 8h3M8 8h5' stroke='%23fff' stroke-width='2'/%3E%3Cpath d='M7 4v8' stroke='%23fff' stroke-width='1.5'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to results</a>
+<header class="masthead">
+  <div class="brand">
+    <span class="wordmark">miniHids</span>
+    <span class="brand-sub">benchmark results</span>
+  </div>
+  <p class="freshness" id="freshness" aria-live="polite">Loading results…</p>
+  <div class="masthead-actions">
+    <button type="button" class="btn" id="reload">Reload</button>
+    <button type="button" class="btn btn-quiet" id="theme" aria-label="Switch colour theme">Dark</button>
+  </div>
+</header>
+
+<nav class="tabs" role="tablist" aria-label="Sections">
+  <button role="tab" id="tab-leaderboard" aria-controls="panel-leaderboard" data-tab="leaderboard">Leaderboard</button>
+  <button role="tab" id="tab-health" aria-controls="panel-health" data-tab="health">Run health</button>
+  <button role="tab" id="tab-leakage" aria-controls="panel-leakage" data-tab="leakage">Leakage checks</button>
+  <button role="tab" id="tab-data" aria-controls="panel-data" data-tab="data">Data and sessions</button>
+</nav>
+
+<main id="main">
+  <div class="banner" id="banner" hidden></div>
+
+  <section role="tabpanel" id="panel-leaderboard" aria-labelledby="tab-leaderboard">
+    <p class="verdict" id="verdict"></p>
+    <form class="controls" id="controls" aria-label="Leaderboard filters">
+      <label class="field"><span>Experiment</span><select id="f-experiment"></select></label>
+      <label class="field"><span>Dataset</span><select id="f-dataset"></select></label>
+      <fieldset class="segmented" id="f-modality">
+        <legend>Modality</legend>
+        <label><input type="radio" name="modality" value="tabular" checked><span>Tabular</span></label>
+        <label><input type="radio" name="modality" value="sequence"><span>Sequence</span></label>
+      </fieldset>
+      <label class="field"><span>Training</span>
+        <select id="f-paradigm">
+          <option value="">Any</option>
+          <option value="supervised">Supervised</option>
+          <option value="unsupervised">Normal-only</option>
+        </select>
+      </label>
+      <label class="field"><span>Window</span><select id="f-window"></select></label>
+      <label class="field"><span>Features</span><select id="f-feature"></select></label>
+      <label class="field field-grow"><span>Model</span><input type="search" id="f-search" placeholder="Filter by name" autocomplete="off"></label>
+      <label class="check"><input type="checkbox" id="f-hide-leaks"><span>Hide leak-flagged</span></label>
+    </form>
+
+    <div class="board">
+      <div class="ladder" id="ladder"></div>
+      <aside class="detail" id="detail" aria-live="polite"></aside>
+    </div>
+  </section>
+
+  <section role="tabpanel" id="panel-health" aria-labelledby="tab-health" hidden></section>
+  <section role="tabpanel" id="panel-leakage" aria-labelledby="tab-leakage" hidden></section>
+  <section role="tabpanel" id="panel-data" aria-labelledby="tab-data" hidden></section>
+</main>
+</body>
+</html>

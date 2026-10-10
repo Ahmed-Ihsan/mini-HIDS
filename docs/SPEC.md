@@ -369,7 +369,10 @@ hids window  --experiment ...
 hids bench   plan | run | status  --experiment ... [--workers N] [--retry-failed] [--only-fast] [--allow-dirty]
 hids leak    l1 | l2 | l3 | l4
 hids report
+hids gui     [--port 8731] [--no-browser]
 ```
+
+`hids gui` serves a read-only results dashboard on `127.0.0.1` (leaderboards with CI ties, run health and logs, leakage checks, data and local sessions). It reads `results/runs.parquet` without compacting it, rejects requests whose Host header is not loopback, and loads nothing from the network.
 
 ### 12.7 Reproducibility tolerance (ADR-0015)
 CPU runs must reproduce identical metrics. GPU runs must reproduce within ±0.005 PR-AUC; the CUDA kernels used by several models are not bit-deterministic even with fixed seeds.

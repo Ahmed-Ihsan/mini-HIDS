@@ -300,6 +300,30 @@ def _cmd_report(a, paths, cfg) -> int:
     return 0
 
 
+def _cmd_gui(a, paths, cfg) -> int:
+    import webbrowser
+
+    from hids.gui.server import make_server
+
+    try:
+        server = make_server(paths, "127.0.0.1", a.port)
+    except OSError as e:
+        print(f"error: cannot listen on 127.0.0.1:{a.port} ({e.strerror}); "
+              "pick another port with --port", file=sys.stderr)
+        return 1
+    url = f"http://127.0.0.1:{server.server_address[1]}/"
+    print(f"miniHids results dashboard: {url}  (read-only, this machine only; Ctrl-C stops it)")
+    if not a.no_browser:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
 def _cmd_collect_validate(a, paths, cfg) -> int:
     return validate_main([str(paths.raw / "local" / a.session)])
 
@@ -373,6 +397,10 @@ def build_parser() -> argparse.ArgumentParser:
     lk.add_argument("action", choices=["l1", "l2", "l3", "l4"])
     lk.set_defaults(fn=_cmd_leak)
     sub.add_parser("report").set_defaults(fn=_cmd_report)
+    g = sub.add_parser("gui", help="open the read-only results dashboard in a browser")
+    g.add_argument("--port", type=int, default=8731)
+    g.add_argument("--no-browser", action="store_true", help="only print the URL")
+    g.set_defaults(fn=_cmd_gui)
     return p
 
 
