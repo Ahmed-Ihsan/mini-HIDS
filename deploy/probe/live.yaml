@@ -13,5 +13,5 @@ services:
               "--server-address", ""]
     volumes:
       - /sys/kernel/btf/vmlinux:/var/lib/tetragon/btf:ro
-      - ./policies:/etc/tetragon/tetragon.tp.d:ro
+      - ../policies:/etc/tetragon/tetragon.tp.d:ro
       - ../../data/probe/tetragon:/var/log/tetragon

@@ -1,0 +1,105 @@
+# miniHids: docker compose -f deploy/compose.yaml up -d --build
+name: minihids
+
+x-service: &service
+  restart: unless-stopped
+  logging: {driver: json-file, options: {max-size: 10m, max-file: "3"}}
+
+# for the services that run our own image
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  docker-proxy:           # the only one of ours that holds the Docker socket
+    <<: [*service, *hardened]
+    build: {context: .., dockerfile: deploy/Dockerfile}
+    image: minihids:0.1.0
+    command: ["docker-proxy", "--listen", "/run/proxy/docker.sock"]
+    network_mode: none
+    labels: {io.minihids.component: docker-proxy}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - proxy:/run/proxy
+
+  core:
+    <<: [*service, *hardened]
+    image: minihids:0.1.0
+    command: ["run"]
+    user: "65532:65532"
+    depends_on: [docker-proxy]
+    networks: [internal]
+    labels: {io.minihids.component: core}
+    environment:
+      MINIHIDS_DATA: /var/lib/minihids
+      MINIHIDS_DOCKER_SOCKET: /run/proxy/docker.sock
+      MINIHIDS_TETRAGON_LOG: /var/log/tetragon/tetragon.log
+      MINIHIDS_LISTEN: 0.0.0.0
+      MINIHIDS_FALCO_CONFIG: /run/minihids/falco.yaml
+      MINIHIDS_FALCO_URL: http://core:8732
+      MINIHIDS_FALCO_HEALTH: http://falco:8765/healthz
+      MINIHIDS_LEARN_HOURS: ${MINIHIDS_LEARN_HOURS:-72}
+      MINIHIDS_NOTIFY_URL: ${MINIHIDS_NOTIFY_URL:-}
+    tmpfs: [/tmp]
+    volumes:
+      - data:/var/lib/minihids
+      - settings:/run/minihids
+      - proxy:/run/proxy
+      - export:/var/log/tetragon:ro
+    healthcheck:          # Falco's settings exist: it may start
+      test: ["CMD", "python", "-c",
+             "import os, sys; sys.exit(not os.path.exists('/run/minihids/falco.yaml'))"]
+      interval: 5s
+
+  falco:
+    <<: *service
+    image: falcosecurity/falco:0.45.2@sha256:1562a643953f938e02f47319b5214d93a235f11f646d60e9b8a516fd5a64698e
+    privileged: true
+    depends_on:
+      core: {condition: service_healthy}
+    networks: [internal]
+    labels: {io.minihids.component: falco}
+    command: ["sh", "-c",
+              "cp /run/minihids/falco.yaml /etc/falco/config.d/minihids.yaml && exec falco"]
+    volumes:
+      - settings:/run/minihids:ro
+      - /var/run/docker.sock:/host/var/run/docker.sock
+      - /proc:/host/proc:ro
+      - /etc:/host/etc:ro
+
+  tetragon:
+    <<: *service
+    image: quay.io/cilium/tetragon:v1.8.0@sha256:5ed9088a1582131d71b06c98e0d549a37a71ae63ab13aabefc7a47553c822a9d
+    privileged: true
+    pid: host
+    cgroup: host
+    network_mode: none
+    depends_on: [core]    # core's image gives the export volume its permissions
+    labels: {io.minihids.component: tetragon}
+    command: ["--export-filename", "/var/log/tetragon/tetragon.log",
+              "--export-file-max-size-mb", "100", "--export-file-max-backups", "5",
+              "--export-file-perm", "644", "--server-address", "",
+              "--health-server-address", ""]
+    volumes:
+      - /sys/kernel/btf/vmlinux:/var/lib/tetragon/btf:ro
+      - ./policies:/etc/tetragon/tetragon.tp.d:ro
+      - export:/var/log/tetragon
+
+  falcosidekick:          # optional: docker compose --profile notify ...
+    <<: *service
+    image: falcosecurity/falcosidekick:2.35.1@sha256:a9bb60d2c7742febd912315ca1155839abc0199bf322c58d3adbb8b0849fadb9
+    profiles: [notify]
+    networks: [internal, egress]   # the only service that can reach the outside
+    labels: {io.minihids.component: falcosidekick}
+    env_file: [{path: .env, required: false}]
+
+networks:
+  internal: {internal: true}
+  egress: {}
+
+volumes:
+  data: {}
+  settings: {}
+  proxy: {}
+  export: {}

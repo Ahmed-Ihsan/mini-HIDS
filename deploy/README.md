@@ -1,0 +1,39 @@
+# Installing miniHids on a Docker host
+
+Alerts when a container does something it did not do while you watched it learn.
+Needs Linux with BTF (`/sys/kernel/btf/vmlinux`), Docker and Compose.
+
+```bash
+docker compose -f deploy/compose.yaml up -d --build
+```
+
+Then:
+
+| Command | |
+|---|---|
+| `deploy/minihids status` | is it watching, and what needs you |
+| `deploy/minihids show NAME` | what was learned about a container |
+| `deploy/minihids forget NAME NUMBER` | remove something that should not have been learned |
+| `deploy/minihids approve NAME` or `approve --all` | start alerting, after learning (72 h by default) |
+| `deploy/minihids alerts` | list alerts |
+| `deploy/minihids mark ID normal\|dangerous` | say what an alert was |
+| `deploy/minihids rate` | alerts per watched hour |
+| `deploy/check.sh` | test the install with a throwaway container |
+
+Settings and notifications: copy `.env.example` to `.env`.
+
+## What you are trusting
+
+- Falco and Tetragon run **privileged**, which is root on the host. Falco also holds the
+  Docker socket.
+- Our own services hold as little as possible: only `docker-proxy` has the Docker socket, and it
+  answers one question, a container's name and image.
+- Nothing can reach the outside except `falcosidekick`, which runs only if you enable it.
+- Whoever already has root on the host can switch all of this off.
+
+## Removing
+
+```bash
+docker compose -f deploy/compose.yaml --profile notify down        # keeps what was learned
+docker compose -f deploy/compose.yaml --profile notify down -v     # forgets everything
+```

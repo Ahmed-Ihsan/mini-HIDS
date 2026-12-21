@@ -1,0 +1,5 @@
+# The build context is the repository, which holds private captures: send only the package.
+*
+!hids/__init__.py
+!hids/live
+**/__pycache__

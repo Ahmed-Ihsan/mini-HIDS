@@ -2,10 +2,22 @@
 
 An AI-powered host intrusion detection research and benchmarking project. The repository is organized around host telemetry collection, detection components, configuration, documentation, and automated tests.
 
+## Live watcher (early)
+
+`minihids` learns what each container on a Docker host normally does and alerts on anything new,
+next to Falco's rules for known attacks. It is young: the false-alarm rate is still being measured.
+
+```bash
+docker compose -f deploy/compose.yaml up -d --build
+```
+
+See [deploy/README.md](deploy/README.md), including what it needs privileges for.
+
 ## Project structure
 
 - `hids/` — detection and application package.
 - `collect/` — host data collection utilities.
+- `deploy/` — the compose install of the live watcher.
 - `configs/` — configuration files.
 - `docs/` — project documentation.
 - `tests/` — automated tests.

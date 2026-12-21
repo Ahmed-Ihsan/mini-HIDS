@@ -1,0 +1,6 @@
+#!/bin/sh
+# Run a minihids command inside the installed stack: deploy/minihids status
+tty=""
+[ -t 0 ] || tty="-T"
+# shellcheck disable=SC2086
+exec docker compose -f "$(dirname "$0")/compose.yaml" exec $tty core python -m hids.live "$@"
