@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -31,18 +32,32 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 class Store:
     def __init__(self, path: Path) -> None:
         self._lock = threading.RLock()
-        self._db = sqlite3.connect(path, timeout=10, check_same_thread=False)
+        self._db = sqlite3.connect(path, timeout=10, check_same_thread=False,
+                                   isolation_level=None)  # transactions are explicit
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=NORMAL")
         self._db.executescript(_SCHEMA)
+
+    @contextmanager
+    def transaction(self):
+        """For reading and then writing what was read: takes the write lock at the start,
+        so no other process can change it in between."""
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                yield
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+            self._db.execute("COMMIT")
 
     def _query(self, sql: str, *args) -> list[sqlite3.Row]:
         with self._lock:
             return self._db.execute(sql, args).fetchall()
 
     def _write(self, sql: str, *args) -> int:
-        with self._lock, self._db:
+        with self._lock:
             return self._db.execute(sql, args).lastrowid
 
     # profiles
@@ -72,7 +87,7 @@ class Store:
     def approve_profile(self, profile_id: int,
                         when: datetime) -> list[tuple[int, str, list[str]]]:
         """Mark approved, and drop and return what was still pending."""
-        with self._lock, self._db:
+        with self.transaction():
             pending = self.keys(profile_id, "pending")
             self._db.execute("DELETE FROM keys WHERE profile_id=? AND status='pending'",
                              (profile_id,))
@@ -105,7 +120,7 @@ class Store:
                   evidence: str, when: datetime, kind: str | None,
                   parts: tuple[str, ...] | None) -> tuple[sqlite3.Row, bool]:
         """Count a repeat on the alert still standing, or start a new one."""
-        with self._lock, self._db:
+        with self.transaction():
             standing = self.standing_alert(name, image_id, source, reason)
             if standing:
                 alert_id = standing
