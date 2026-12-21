@@ -9,8 +9,9 @@ import json
 import re
 import socket
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
+OWN_LABEL = "io.minihids.component"  # set on every service we install
 _ID = re.compile(r"[0-9a-f]{12,64}")
 _RECREATE_PREFIX = re.compile(r"^[0-9a-f]{12}_")  # Compose renames while replacing
 _RETRY_GONE_S = 60
@@ -21,6 +22,7 @@ _RETRY_ERROR_S = 5
 class Container:
     name: str
     image_id: str
+    ignored: bool = field(default=False, compare=False)  # one of our own
 
 
 class _UnixConnection(http.client.HTTPConnection):
@@ -76,6 +78,7 @@ class DockerResolver:
                 raise http.client.HTTPException(f"status {response.status}")
             data = json.load(response)
             name = _RECREATE_PREFIX.sub("", data["Name"].lstrip("/"))
-            return Container(name, data["Image"])
+            labels = (data.get("Config") or {}).get("Labels") or {}
+            return Container(name, data["Image"], ignored=OWN_LABEL in labels)
         finally:
             connection.close()

@@ -17,6 +17,7 @@ from hids.live.health import Health
 from hids.live.identity import DockerResolver
 from hids.live.notify import Notifier
 from hids.live.profile import Profiles
+from hids.live.proxy import make_proxy
 from hids.live.server import make_ingest_server
 from hids.live.store import Store
 
@@ -147,6 +148,17 @@ def _cmd_mark(a) -> int:
     return 0
 
 
+def _cmd_docker_proxy(a) -> int:
+    server = make_proxy(a.listen, a.docker_socket)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    print(f"answering container lookups on {a.listen}", flush=True)
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--data", type=Path, default=Path("data/live"),
@@ -177,6 +189,9 @@ def build_parser() -> argparse.ArgumentParser:
     mark = command("mark", _cmd_mark, "say what an alert was")
     mark.add_argument("id", type=int)
     mark.add_argument("status", choices=["normal", "dangerous"])
+    proxy = command("docker-proxy", _cmd_docker_proxy,
+                    "answer container lookups, and nothing else, on a unix socket")
+    proxy.add_argument("--listen", required=True, help="path of the socket to create")
     return p
 
 

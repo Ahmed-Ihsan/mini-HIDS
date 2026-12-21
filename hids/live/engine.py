@@ -63,6 +63,8 @@ class Engine:
             if container is None:
                 self.health.count("unresolved")
                 return
+            if container.ignored:  # our sensors: not profiled, but Falco still watches them
+                return
             self._notice_new_image(container, now)
             key = profile_key(e)
             seen = self.profiles.observe(container, key, now)

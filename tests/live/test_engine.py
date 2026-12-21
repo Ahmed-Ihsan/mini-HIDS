@@ -287,3 +287,19 @@ def test_unreachable_docker_is_a_problem(build):
     engine.handle_event(exec_event("/bin/a"), T0)
     engine.check_health(T0)
     assert [a.reason for a in sent.alerts] == ["cannot reach Docker: FileNotFoundError"]
+
+
+OWN = Container("minihids-falco-1", "sha256:f", ignored=True)
+
+
+def test_own_container_not_profiled(build, profiles):
+    engine, sent = build(Resolver((ID, OWN)))
+    engine.handle_event(exec_event("/bin/a"), T0)
+    assert profiles.list(T0) == [] and engine.alerts.list() == []
+
+
+def test_own_container_falco_alert_kept(build):
+    engine, sent = build(Resolver((ID, OWN)))
+    engine.handle_falco(falco(), T0)
+    assert [a.container.name for a in engine.alerts.list()] == ["minihids-falco-1"]
+    assert len(sent.alerts) == 1
