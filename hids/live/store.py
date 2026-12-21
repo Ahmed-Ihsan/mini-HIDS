@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS alerts (
     kind TEXT, parts TEXT, count INTEGER NOT NULL, first_seen TEXT NOT NULL,
     last_seen TEXT NOT NULL, status TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS alerts_merge ON alerts (name, image_id, source, reason);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
 
@@ -118,3 +119,12 @@ class Store:
 
     def set_alert_status(self, alert_id: int, status: str) -> None:
         self._write("UPDATE alerts SET status=? WHERE id=?", status, alert_id)
+
+    # small values shared between processes: read position, heartbeat, counters
+    def get_meta(self, key: str, default=None):
+        rows = self._query("SELECT value FROM meta WHERE key=?", key)
+        return json.loads(rows[0]["value"]) if rows else default
+
+    def set_meta(self, key: str, value) -> None:
+        self._write("INSERT INTO meta VALUES (?,?) ON CONFLICT (key) "
+                    "DO UPDATE SET value=excluded.value", key, json.dumps(value))

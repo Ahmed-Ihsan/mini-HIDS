@@ -1,0 +1,74 @@
+import stat
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from hids.live import cli
+from hids.live.alerts import Alerts
+from hids.live.identity import Container
+from hids.live.normalize import ProfileKey
+from hids.live.profile import Profiles
+from hids.live.store import Store
+
+ROOT = Path(__file__).parents[2]
+WEB = Container("web", "sha256:1")
+
+
+def seeded(tmp_path):
+    """A data directory with a web profile that finished learning an hour ago."""
+    store = Store(tmp_path / "live.db")
+    profiles = Profiles(store, timedelta(hours=1))
+    past = datetime.now(timezone.utc) - timedelta(hours=2)
+    nasty = ProfileKey("write", ("/bin/a", "/tmp/\x1b[2J\nfake: ok"))
+    profiles.observe(WEB, nasty, past)
+    return profiles, Alerts(store, profiles)
+
+
+def run(tmp_path, *args):
+    return cli.main([*args, "--data", str(tmp_path)])
+
+
+def test_show_approve_forget_mark(tmp_path, capsys):
+    profiles, alerts = seeded(tmp_path)
+    assert run(tmp_path, "status") == 0
+    assert "web" in capsys.readouterr().out
+    assert run(tmp_path, "show", "web") == 0
+    shown = capsys.readouterr().out
+    assert "review" in shown and "1  write" in shown
+    assert "\x1b" not in shown and "\nfake: ok" not in shown
+    assert run(tmp_path, "approve", "web") == 0
+    assert profiles.state(WEB, datetime.now(timezone.utc)) == "watching"
+    alert, _ = alerts.add("falco", "Notice", WEB, "shell\x07", "e",
+                          datetime.now(timezone.utc))
+    assert run(tmp_path, "mark", str(alert.id), "dangerous") == 0
+    assert run(tmp_path, "alerts") == 0
+    listed = capsys.readouterr().out
+    assert "dangerous" in listed and "\x07" not in listed
+    assert run(tmp_path, "forget", "web", "1") == 0
+    assert profiles.keys(WEB) == []
+
+
+def test_errors_are_one_line(tmp_path, capsys):
+    assert run(tmp_path, "approve", "nothing") == 1
+    assert capsys.readouterr().err == "error: no profile for nothing\n"
+
+
+def test_status_says_when_nothing_is_watching(tmp_path, capsys):
+    assert run(tmp_path, "status") == 0
+    assert "not running" in capsys.readouterr().out
+
+
+def test_token_is_private_and_stable(tmp_path):
+    data = tmp_path / "live"
+    token = cli.load_token(cli.data_dir(data))
+    assert len(token) >= 32 and cli.load_token(data) == token
+    assert stat.S_IMODE((data / "token").stat().st_mode) == 0o600
+    assert stat.S_IMODE(data.stat().st_mode) == 0o700
+
+
+def test_live_imports_stdlib_only():
+    code = ("import sys, hids.live.cli; "
+            "bad = [m for m in ('polars', 'numpy', 'yaml', 'torch', 'hids.bench') "
+            "if m in sys.modules]; assert not bad, bad")
+    subprocess.run([sys.executable, "-c", code], cwd=ROOT, check=True)

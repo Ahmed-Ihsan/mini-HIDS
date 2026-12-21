@@ -1,0 +1,179 @@
+"""The `minihids` command."""
+from __future__ import annotations
+
+import argparse
+import os
+import secrets
+import signal
+import sys
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from hids.live.alerts import Alerts
+from hids.live.engine import Engine, follow
+from hids.live.health import Health
+from hids.live.identity import DockerResolver
+from hids.live.notify import Notifier
+from hids.live.profile import Profiles
+from hids.live.server import make_ingest_server
+from hids.live.store import Store
+
+_HEALTH_EVERY_S = 30
+_STALE = timedelta(seconds=3 * _HEALTH_EVERY_S)
+
+
+def data_dir(path: Path) -> Path:
+    """It holds what was seen in your containers: owner only."""
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return path
+
+
+def load_token(data: Path) -> str:
+    file = data / "token"
+    try:
+        with os.fdopen(os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            f.write(secrets.token_urlsafe(32))
+    except FileExistsError:
+        pass
+    return file.read_text().strip()
+
+
+def safe(text: str) -> str:
+    """Names and paths are attacker-controlled: nothing may drive the terminal."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
+
+
+def _engine(a, notify_url: str | None = None, learn_hours: float = 72) -> Engine:
+    store = Store(data_dir(a.data) / "live.db")
+    profiles = Profiles(store, timedelta(hours=learn_hours))
+    return Engine(store, DockerResolver(a.docker_socket), profiles, Alerts(store, profiles),
+                  Notifier(notify_url), Health())
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _cmd_run(a) -> int:
+    engine = _engine(a, a.notify_url, a.learn_hours)
+    server = make_ingest_server(engine, load_token(a.data), port=a.port)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    stop = threading.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: stop.set())
+    print(f"watching {a.tetragon_log}; Falco endpoint http://127.0.0.1:{a.port}"
+          f"/ingest/falco/<token in {a.data / 'token'}>", flush=True)
+    engine.health.seen("tetragon", _now())  # so a sensor that never writes is noticed
+    checked = 0.0
+    try:
+        while not stop.is_set():
+            follow(engine, a.tetragon_log, _now())
+            if time.monotonic() - checked >= _HEALTH_EVERY_S:
+                engine.check_health(_now(), a.falco_health)
+                checked = time.monotonic()
+            stop.wait(1)
+    finally:
+        server.shutdown()
+        engine.notifier.close()
+    return 0
+
+
+def _cmd_status(a) -> int:
+    engine = _engine(a)
+    now = _now()
+    beat = engine.store.get_meta("heartbeat")
+    if beat is None or now - datetime.fromisoformat(beat) > _STALE:
+        print(f"watcher: not running (last seen {beat or 'never'})")
+    else:
+        print("watcher: running")
+        for problem in engine.store.get_meta("problems", []):
+            print(f"  problem: {safe(problem)}")
+    for name, value in engine.store.get_meta("counters", {}).items():
+        if value:
+            print(f"  {name}: {value}")
+    for container, state in engine.profiles.list(now):
+        print(f"{safe(container.name)}  {state}  {len(engine.profiles.keys(container))} keys")
+    print(f"open alerts: {len(engine.alerts.list('open'))}")
+    return 0
+
+
+def _cmd_show(a) -> int:
+    engine = _engine(a)
+    now = _now()
+    container = engine.latest(a.name, now)
+    print(f"{safe(container.name)}  {engine.profiles.state(container, now)}")
+    for number, key in enumerate(engine.profiles.keys(container), 1):
+        print(f"{number:4}  {key.kind}  {safe(' | '.join(key.parts))}")
+    for key in engine.profiles.keys(container, "pending"):
+        print(f"   ?  {key.kind}  {safe(' | '.join(key.parts))}  (seen during review)")
+    return 0
+
+
+def _cmd_approve(a) -> int:
+    alerts = _engine(a).approve(a.name, _now())
+    print(f"watching {safe(a.name)}; {len(alerts)} alert(s) for what appeared during review")
+    return 0
+
+
+def _cmd_forget(a) -> int:
+    key = _engine(a).forget(a.name, a.number)
+    print(f"forgot: {key.kind}  {safe(' | '.join(key.parts))}")
+    return 0
+
+
+def _cmd_alerts(a) -> int:
+    for x in _engine(a).alerts.list():
+        print(f"{x.id:4}  {x.status:9}  {safe(x.severity)}  {safe(x.container.name)}  "
+              f"x{x.count}  {x.last_seen:%Y-%m-%d %H:%M}Z  {safe(x.reason)}")
+        print(f"      {safe(x.evidence)}")
+    return 0
+
+
+def _cmd_mark(a) -> int:
+    _engine(a).alerts.mark(a.id, a.status)
+    print(f"alert {a.id}: {a.status}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--data", type=Path, default=Path("data/live"),
+                        help="where profiles, alerts and the token are kept")
+    common.add_argument("--docker-socket", default="/var/run/docker.sock")
+    p = argparse.ArgumentParser(prog="minihids",
+                                description="Alerts when a container does something new.")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    def command(name, fn, help_):
+        c = sub.add_parser(name, parents=[common], help=help_)
+        c.set_defaults(fn=fn)
+        return c
+
+    run = command("run", _cmd_run, "watch: follow Tetragon and receive Falco alerts")
+    run.add_argument("--tetragon-log", type=Path, required=True)
+    run.add_argument("--notify-url", help="Falcosidekick URL")
+    run.add_argument("--falco-health", help="Falco /healthz URL")
+    run.add_argument("--learn-hours", type=float, default=72)
+    run.add_argument("--port", type=int, default=8732)
+    command("status", _cmd_status, "is it watching, and what needs you")
+    command("show", _cmd_show, "what was learned about a container").add_argument("name")
+    command("approve", _cmd_approve, "start alerting for a container").add_argument("name")
+    forget = command("forget", _cmd_forget, "remove a learned key")
+    forget.add_argument("name")
+    forget.add_argument("number", type=int)
+    command("alerts", _cmd_alerts, "list alerts")
+    mark = command("mark", _cmd_mark, "say what an alert was")
+    mark.add_argument("id", type=int)
+    mark.add_argument("status", choices=["normal", "dangerous"])
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    a = build_parser().parse_args(argv)
+    try:
+        return a.fn(a)
+    except Exception as e:
+        print(f"error: {safe(str(e))}", file=sys.stderr)
+        return 1

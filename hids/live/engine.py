@@ -1,0 +1,163 @@
+"""Sensor messages in, alerts out."""
+from __future__ import annotations
+
+import http.client
+import threading
+import urllib.request
+from dataclasses import asdict
+from datetime import datetime
+from pathlib import Path
+
+from hids.live.alerts import Alert, Alerts
+from hids.live.events import Event, FalcoAlert, ParseError
+from hids.live.health import Health
+from hids.live.identity import Container
+from hids.live.normalize import ProfileKey, mask_secrets, profile_key
+from hids.live.profile import Profiles
+from hids.live.sources.tetragon import Cursor, parse_line, read_new
+from hids.live.store import Store
+
+FALCO_DROP_RULE = "Falco internal: syscall event drop"
+HOST = Container("host", "")
+
+
+class Engine:
+    """Used by the file follower and the Falco endpoint at once, hence the lock."""
+
+    def __init__(self, store: Store, resolver, profiles: Profiles, alerts: Alerts,
+                 notifier, health: Health) -> None:
+        self.store = store
+        self.resolver = resolver
+        self.profiles = profiles
+        self.alerts = alerts
+        self.notifier = notifier
+        self.health = health
+        self._lock = threading.RLock()
+        self._notified: set[str] = set()
+
+    def count(self, name: str) -> None:
+        with self._lock:
+            self.health.count(name)
+
+    def handle_line(self, line: str, now: datetime) -> None:
+        """One line of the Tetragon export file."""
+        with self._lock:
+            self.health.seen("tetragon", now)  # host lines count too: it is alive
+            try:
+                event = parse_line(line)
+            except ParseError:
+                self.health.count("unparsed")
+                return
+            if event:
+                self.handle_event(event, now)
+
+    def handle_event(self, e: Event, now: datetime) -> None:
+        with self._lock:
+            container = self.resolver.resolve(e.container_id)
+            if container is None:
+                self.health.count("unresolved")
+                return
+            self._notice_new_image(container, now)
+            key = profile_key(e)
+            if self.profiles.observe(container, key, now) == "new":
+                self._raise("profile", "warning", container, _reason(key), _evidence(e), now, key)
+
+    def handle_falco(self, a: FalcoAlert, now: datetime) -> None:
+        with self._lock:
+            if a.rule == FALCO_DROP_RULE:
+                self.health.lost("falco", now)
+                return
+            if a.container_id is None:
+                container = HOST
+            else:  # a container already gone must not lose its alert
+                container = (self.resolver.resolve(a.container_id)
+                             or Container(a.container_name or a.container_id, ""))
+            self._raise("falco", a.priority, container, a.rule, mask_secrets(a.output), now)
+
+    def approve(self, name: str, now: datetime) -> list[Alert]:
+        """Start watching `name`; what appeared during review becomes alerts."""
+        with self._lock:
+            container = self.latest(name, now)
+            return [self._raise("profile", "warning", container, _reason(key),
+                                "seen during review", now, key)
+                    for key in self.profiles.approve(container, now)]
+
+    def forget(self, name: str, number: int) -> ProfileKey:
+        """Remove the learned key with that number (from 1, as `show` lists them)."""
+        with self._lock:
+            container = self.latest(name, None)
+            keys = self.profiles.keys(container)
+            if not 1 <= number <= len(keys):
+                raise ValueError(f"{name} has no key number {number}")
+            self.profiles.remove(container, keys[number - 1])
+            return keys[number - 1]
+
+    def latest(self, name: str, now: datetime | None) -> Container:
+        """The newest profile of a container name."""
+        found = [c for c, _ in self.profiles.list(now or datetime.now().astimezone())
+                 if c.name == name]
+        if not found:
+            raise ValueError(f"no profile for {name}")
+        return found[-1]
+
+    def check_health(self, now: datetime, falco_health_url: str | None = None) -> None:
+        with self._lock:
+            if falco_health_url:
+                self.health.report("falco", None if _answers(falco_health_url)
+                                   else "falco health check failed")
+            problems = self.health.problems(now)
+            for problem in problems:
+                if problem not in self._notified:
+                    self.notifier.send(Alert(0, "profile", "warning", Container("minihids", ""),
+                                             problem, "", 1, now, now, "open"))
+            self._notified = set(problems)
+            self.store.set_meta("problems", problems)
+            self.store.set_meta("counters", {**self.health.counters,
+                                             "notifications_dropped": self.notifier.dropped})
+            self.store.set_meta("heartbeat", now.isoformat())
+
+    def _notice_new_image(self, container: Container, now: datetime) -> None:
+        known = [c for c, _ in self.profiles.list(now) if c.name == container.name]
+        if known and container not in known:
+            self._raise("profile", "info", container, "new image: learning again",
+                        container.image_id, now)
+
+    def _raise(self, source: str, severity: str, container: Container, reason: str,
+               evidence: str, now: datetime, key: ProfileKey | None = None) -> Alert:
+        alert, is_new = self.alerts.add(source, severity, container, reason, evidence, now, key)
+        if is_new:
+            self.notifier.send(alert)
+        return alert
+
+
+def follow(engine: Engine, log: Path, now: datetime) -> int:
+    """Handle what was added to the export file. Returns the number of lines.
+
+    The position is saved afterwards, so a crash repeats lines rather than losing them."""
+    cursor = Cursor(**engine.store.get_meta("cursor", {}))
+    lines, moved = read_new(log, cursor)
+    for line in lines:
+        engine.handle_line(line, now)
+    if moved != cursor:
+        engine.store.set_meta("cursor", asdict(moved))
+    return len(lines)
+
+
+def _reason(key: ProfileKey) -> str:
+    return f"new {key.kind}: {' '.join(key.parts)}"
+
+
+def _evidence(e: Event) -> str:
+    text = {"exec": f"{e.binary} {e.args} (parent {e.parent})",
+            "connect": f"{e.binary} {e.args} -> {e.ip}:{e.port}",
+            "listen": f"{e.binary} listens on {e.proto} {e.ip}:{e.port}",
+            "write": f"{e.binary} wrote {e.path}"}[e.kind]
+    return mask_secrets(text)
+
+
+def _answers(url: str) -> bool:
+    try:
+        with urllib.request.urlopen(url, timeout=3):
+            return True
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
