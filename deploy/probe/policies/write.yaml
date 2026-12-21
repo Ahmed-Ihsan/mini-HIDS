@@ -1,0 +1,12 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata: {name: minihids-write}
+spec:
+  kprobes:
+  - call: security_file_permission
+    syscall: false
+    args: [{index: 0, type: file}, {index: 1, type: int}]
+    selectors:
+    - matchNamespaces:
+      - {namespace: Pid, operator: NotIn, values: ["host_ns"]}
+      matchArgs: [{index: 1, operator: Equal, values: ["2"]}]

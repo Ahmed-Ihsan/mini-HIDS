@@ -1,0 +1,11 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata: {name: minihids-listen}
+spec:
+  kprobes:
+  - call: inet_csk_listen_start
+    syscall: false
+    args: [{index: 0, type: sock}]
+    selectors:
+    - matchNamespaces:
+      - {namespace: Pid, operator: NotIn, values: ["host_ns"]}
