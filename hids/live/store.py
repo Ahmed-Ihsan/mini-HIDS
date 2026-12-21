@@ -17,6 +17,12 @@ CREATE TABLE IF NOT EXISTS profiles (
 CREATE TABLE IF NOT EXISTS keys (
     profile_id INTEGER NOT NULL, kind TEXT NOT NULL, parts TEXT NOT NULL,
     status TEXT NOT NULL, UNIQUE (profile_id, kind, parts));
+CREATE TABLE IF NOT EXISTS alerts (
+    id INTEGER PRIMARY KEY, source TEXT NOT NULL, severity TEXT NOT NULL,
+    name TEXT NOT NULL, image_id TEXT NOT NULL, reason TEXT NOT NULL, evidence TEXT NOT NULL,
+    kind TEXT, parts TEXT, count INTEGER NOT NULL, first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL, status TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS alerts_merge ON alerts (name, image_id, source, reason);
 """
 
 
@@ -78,3 +84,37 @@ class Store:
         rows = self._query("SELECT kind, parts FROM keys WHERE profile_id=? AND status=? "
                            "ORDER BY rowid", profile_id, status)
         return [(r["kind"], json.loads(r["parts"])) for r in rows]
+
+    # alerts
+    def add_alert(self, source: str, severity: str, name: str, image_id: str, reason: str,
+                  evidence: str, when: datetime, kind: str | None,
+                  parts: tuple[str, ...] | None) -> tuple[sqlite3.Row, bool]:
+        """Count a repeat on the alert still standing, or start a new one."""
+        with self._lock, self._db:
+            standing = self._query(
+                "SELECT id FROM alerts WHERE name=? AND image_id=? AND source=? AND reason=? "
+                "AND status != 'normal'", name, image_id, source, reason)
+            if standing:
+                alert_id = standing[0]["id"]
+                self._db.execute("UPDATE alerts SET count=count+1, last_seen=? WHERE id=?",
+                                 (when.isoformat(), alert_id))
+            else:
+                alert_id = self._db.execute(
+                    "INSERT INTO alerts (source, severity, name, image_id, reason, evidence, "
+                    "kind, parts, count, first_seen, last_seen, status) "
+                    "VALUES (?,?,?,?,?,?,?,?,1,?,?,'open')",
+                    (source, severity, name, image_id, reason, evidence, kind,
+                     json.dumps(parts) if parts is not None else None,
+                     when.isoformat(), when.isoformat())).lastrowid
+        return self.alert(alert_id), not standing
+
+    def alert(self, alert_id: int) -> sqlite3.Row | None:
+        rows = self._query("SELECT * FROM alerts WHERE id=?", alert_id)
+        return rows[0] if rows else None
+
+    def alerts(self, status: str | None = None) -> list[sqlite3.Row]:
+        where = " WHERE status=?" if status else ""
+        return self._query(f"SELECT * FROM alerts{where} ORDER BY id", *([status] if status else []))
+
+    def set_alert_status(self, alert_id: int, status: str) -> None:
+        self._write("UPDATE alerts SET status=? WHERE id=?", status, alert_id)
