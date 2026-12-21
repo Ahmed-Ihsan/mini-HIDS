@@ -128,8 +128,9 @@ A security tool must not go blind silently.
 - Arguments are not part of profile keys. In alert evidence, values that look like secrets are masked.
 - The dashboard binds to loopback. Changes require a token and reject cross-site requests.
 - The Falco ingest endpoint requires a token.
-- Looking up containers needs the Docker socket, which is root-equivalent. The packaged install
-  (M3) puts a read-only proxy in front of it.
+- Looking up containers needs the Docker socket, which is root-equivalent. In the packaged
+  install only a small proxy of our own holds it; it answers one question, a container's name,
+  image ID and own-component label, so environment variables never reach the core.
 - Out of scope: an attacker who already has root on the host can disable the sensors.
 
 ## 7. Testing and success
@@ -150,8 +151,8 @@ v0.1 is done when:
 |---|---|
 | M0 | Probe: do Falco and Tetragon run on the development host and report container identity? |
 | M1 | Core: parse, profile, alerts, from recorded fixtures |
+| M3 | Compose install, notifications, attack demo, soak test (done before M2: the false-alarm rate decides what a dashboard should show) |
 | M2 | Dashboard: review a profile, handle alerts |
-| M3 | Compose install, notifications, attack demo, soak test |
 
 ## 9. To verify in M0
 
