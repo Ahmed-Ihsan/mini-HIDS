@@ -31,3 +31,13 @@ class Event:
     ip: str = ""
     port: int = 0
     proto: str = ""
+
+
+@dataclass(frozen=True)
+class FalcoAlert:
+    container_id: str | None  # None: the alert is about the host
+    rule: str
+    priority: str
+    output: str
+    time: datetime
+    container_name: str = ""
