@@ -123,9 +123,37 @@ def _cmd_show(a) -> int:
 
 
 def _cmd_approve(a) -> int:
-    alerts = _engine(a).approve(a.name, _now())
-    print(f"watching {safe(a.name)}; {len(alerts)} alert(s) for what appeared during review")
+    if bool(a.name) == a.all:
+        raise ValueError("give a container name or --all, not both")
+    engine = _engine(a, a.notify_url)
+    if a.all:
+        approved = engine.approve_all(_now())
+    else:
+        approved = [(a.name, len(engine.approve(a.name, _now())))]
+    engine.notifier.close()
+    for name, alerts in approved:
+        print(f"watching {safe(name)}; {alerts} alert(s) for what appeared during review")
+    if not approved:
+        print("nothing is waiting for review")
     return 0
+
+
+def _cmd_rate(a) -> int:
+    rates = _engine(a).rates(_now())
+    for container, hours, profile, falco in rates:
+        print(f"{safe(container.name)}  {_rate(profile, hours)}  (falco: {falco})")
+    if rates:
+        total = sum(profile for _, _, profile, _ in rates)
+        print(f"total  {_rate(total, max(hours for _, hours, _, _ in rates))}")
+    else:
+        print("no container is being watched yet")
+    return 0
+
+
+def _rate(alerts: int, hours: float) -> str:
+    if hours < 1:
+        return f"too soon: {alerts} alert(s) in {hours * 60:.0f} watched minutes"
+    return f"{alerts} alert(s) in {hours:.1f} watched hours = {alerts / hours:.2f}/h"
 
 
 def _cmd_forget(a) -> int:
@@ -181,7 +209,11 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--port", type=int, default=8732)
     command("status", _cmd_status, "is it watching, and what needs you")
     command("show", _cmd_show, "what was learned about a container").add_argument("name")
-    command("approve", _cmd_approve, "start alerting for a container").add_argument("name")
+    approve = command("approve", _cmd_approve, "start alerting for a container")
+    approve.add_argument("name", nargs="?")
+    approve.add_argument("--all", action="store_true", help="every container in review")
+    approve.add_argument("--notify-url", default=os.environ.get("MINIHIDS_NOTIFY_URL"))
+    command("rate", _cmd_rate, "alerts per watched hour since approval")
     forget = command("forget", _cmd_forget, "remove a learned key")
     forget.add_argument("name")
     forget.add_argument("number", type=int)

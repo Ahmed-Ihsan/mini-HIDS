@@ -21,6 +21,7 @@ from hids.live.store import Store
 
 FALCO_DROP_RULE = "Falco internal: syscall event drop"
 HOST = Container("host", "")
+_WATCH_STEP_S = 60  # most a single health check may add: a gap means we were not watching
 NEW_PER_MINUTE = 30  # per container; beyond it, unique names would fill disk and phones
 _FLOOD = "too many new behaviours: further ones are only counted"
 
@@ -40,6 +41,7 @@ class Engine:
         self._notified: set[str] = set()
         self._recent: defaultdict[Container, deque] = defaultdict(deque)
         self._full: set[str] = set()
+        self._checked_at: datetime | None = None
 
     def count(self, name: str) -> None:
         with self._lock:
@@ -89,10 +91,40 @@ class Engine:
     def approve(self, name: str, now: datetime) -> list[Alert]:
         """Start watching `name`; what appeared during review becomes alerts."""
         with self._lock:
-            container = self.latest(name, now)
-            return [self._raise("profile", "warning", container, _reason(key),
-                                "seen during review", now, key)
-                    for key in self.profiles.approve(container, now)]
+            return self._approve(self.latest(name, now), now)
+
+    def approve_all(self, now: datetime) -> list[tuple[str, int]]:
+        """Every profile that finished learning, with the alerts each one raised."""
+        with self._lock:
+            return [(c.name, len(self._approve(c, now)))
+                    for c, state in self.profiles.list(now) if state == "review"]
+
+    def rates(self, now: datetime) -> list[tuple[Container, float, int, int]]:
+        """Per watched container: hours actually watched since approval, profile alerts
+        raised in them that were not dangerous, and Falco alerts in the same period."""
+        watched = self.store.get_meta("watched_s", 0)
+        alerts = self.alerts.list()
+        rates = []
+        for container, state in self.profiles.list(now):
+            if state != "watching":
+                continue
+            approved = self.profiles.approved_at(container)
+            hours = (watched - self.store.get_meta(_approval_key(container), 0)) / 3600
+            since = [a for a in alerts if a.first_seen > approved]
+            profile = sum(a.source == "profile" and a.severity == "warning"
+                          and a.status != "dangerous" and a.container == container
+                          for a in since)
+            falco = sum(a.source == "falco" and a.container.name == container.name
+                        for a in since)
+            rates.append((container, hours, profile, falco))
+        return rates
+
+    def _approve(self, container: Container, now: datetime) -> list[Alert]:
+        if self.profiles.state(container, now) == "review":
+            self.store.set_meta(_approval_key(container), self.store.get_meta("watched_s", 0))
+        return [self._raise("profile", "warning", container, _reason(key),
+                            "seen during review", now, key)
+                for key in self.profiles.approve(container, now)]
 
     def forget(self, name: str, number: int) -> ProfileKey:
         """Remove the learned key with that number, as `show` lists it."""
@@ -114,6 +146,11 @@ class Engine:
 
     def check_health(self, now: datetime, falco_health_url: str | None = None) -> None:
         with self._lock:
+            if self._checked_at:
+                step = min((now - self._checked_at).total_seconds(), _WATCH_STEP_S)
+                self.store.set_meta("watched_s",
+                                    self.store.get_meta("watched_s", 0) + max(step, 0))
+            self._checked_at = now
             if falco_health_url:
                 self.health.report("falco", None if _answers(falco_health_url)
                                    else "falco health check failed")
@@ -190,6 +227,10 @@ def tick(engine: Engine, log: Path, now: datetime) -> None:
 def _failed(engine: Engine, error: Exception, now: datetime) -> None:
     print(f"error: {type(error).__name__}: {str(error)!r}", file=sys.stderr, flush=True)
     engine.health.error(f"internal error: {type(error).__name__}", now)
+
+
+def _approval_key(container: Container) -> str:
+    return f"watched_at_approval:{container.name}|{container.image_id}"
 
 
 def _reason(key: ProfileKey) -> str:

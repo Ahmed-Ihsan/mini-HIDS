@@ -303,3 +303,63 @@ def test_own_container_falco_alert_kept(build):
     engine.handle_falco(falco(), T0)
     assert [a.container.name for a in engine.alerts.list()] == ["minihids-falco-1"]
     assert len(sent.alerts) == 1
+
+
+S = timedelta(seconds=1)
+API = "dddddddddddd"
+
+
+def watch(engine, start, hours):
+    """The run loop's health check, every 30 s for `hours`."""
+    for i in range(int(hours * 120) + 1):
+        engine.check_health(start + i * 30 * S)
+    return start + timedelta(hours=hours)
+
+
+def two_containers(build):
+    return build(Resolver((ID, Container("web", "sha256:1")),
+                          (API, Container("api", "sha256:9"))))
+
+
+def test_approve_all_only_review(build):
+    engine, _ = two_containers(build)
+    engine.handle_event(exec_event("/bin/a"), T0)
+    engine.handle_event(exec_event("/bin/pending"), T0 + 73 * H)
+    engine.handle_event(exec_event("/bin/b", container=API), T0 + 70 * H)
+    assert engine.approve_all(T0 + 74 * H) == [("web", 1)]
+    assert dict((c.name, s) for c, s in engine.profiles.list(T0 + 74 * H)) == {
+        "web": "watching", "api": "learning"}
+    assert engine.approve_all(T0 + 74 * H) == []
+
+
+def test_rate_counts_watched_time_only(build):
+    engine, _ = build()
+    engine.handle_event(exec_event("/bin/a"), T0)
+    start = watch(engine, T0 + 73 * H, 1)          # watched before approval: not counted
+    engine.approve("web", start)
+    start = watch(engine, start, 1)
+    watch(engine, start + 10 * H, 1)               # stopped for 10 hours in between
+    (container, hours, profile, falco_count), = engine.rates(start + 11 * H)
+    assert (container.name, profile, falco_count) == ("web", 0, 0)
+    assert hours == pytest.approx(2.0, abs=0.02)
+
+
+def test_rate_excludes_review_and_dangerous_alerts(build):
+    engine, _ = build()
+    engine.handle_event(exec_event("/bin/a"), T0)
+    engine.handle_event(exec_event("/bin/review"), T0 + 73 * H)
+    engine.approve("web", T0 + 74 * H)             # raises the review alert at this time
+    later = T0 + 75 * H
+    engine.handle_event(exec_event("/bin/noise"), later)
+    engine.handle_event(exec_event("/bin/noise"), later + M)    # merged: still one
+    engine.handle_event(exec_event("/bin/evil"), later)
+    engine.alerts.mark(engine.alerts.list()[-1].id, "dangerous")
+    engine.handle_falco(falco(), later)
+    (_, _, profile, falco_count), = engine.rates(later + M)
+    assert (profile, falco_count) == (1, 1)
+
+
+def test_rate_lists_only_watching(build):
+    engine, _ = build()
+    engine.handle_event(exec_event("/bin/a"), T0)
+    assert engine.rates(T0 + H) == []

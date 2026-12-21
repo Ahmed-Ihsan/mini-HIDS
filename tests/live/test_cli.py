@@ -13,6 +13,8 @@ from hids.live.normalize import ProfileKey
 from hids.live.profile import Profiles
 from hids.live.store import Store
 
+from tests.live.fakes import Receiver
+
 ROOT = Path(__file__).parents[2]
 WEB = Container("web", "sha256:1")
 
@@ -82,3 +84,35 @@ def test_unusable_token_is_replaced(tmp_path, broken):
     token = cli.load_token(tmp_path)
     assert len(token) >= 32 and (tmp_path / "token").read_text() == token
     assert stat.S_IMODE((tmp_path / "token").stat().st_mode) == 0o600
+
+
+def test_approve_all_and_rate(tmp_path, capsys):
+    profiles, alerts = seeded(tmp_path)
+    assert run(tmp_path, "approve", "--all") == 0
+    assert "web" in capsys.readouterr().out
+    assert run(tmp_path, "rate") == 0
+    assert "too soon" in capsys.readouterr().out
+    store = Store(tmp_path / "live.db")
+    store.set_meta("watched_s", 4 * 3600)
+    alerts.add("profile", "warning", WEB, "new exec: x", "e",
+               datetime.now(timezone.utc) + timedelta(seconds=1))
+    assert run(tmp_path, "rate") == 0
+    out = capsys.readouterr().out
+    assert "0.25/h" in out and "total" in out
+
+
+@pytest.mark.parametrize("args", [["approve"], ["approve", "web", "--all"]])
+def test_approve_needs_a_name_or_all(tmp_path, capsys, args):
+    seeded(tmp_path)
+    assert run(tmp_path, *args) == 1
+    assert "name or --all" in capsys.readouterr().err
+
+
+def test_approve_notifies(tmp_path, monkeypatch):
+    profiles, _ = seeded(tmp_path)
+    profiles.observe(WEB, ProfileKey("exec", ("/bin/x", "/bin/sh")), datetime.now(timezone.utc))
+    receiver = Receiver()
+    monkeypatch.setenv("MINIHIDS_NOTIFY_URL", receiver.url)
+    assert run(tmp_path, "approve", "web") == 0
+    receiver.close()
+    assert [b["rule"] for b in receiver.bodies] == ["new exec: /bin/x /bin/sh"]
