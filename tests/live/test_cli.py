@@ -116,3 +116,50 @@ def test_approve_notifies(tmp_path, monkeypatch):
     assert run(tmp_path, "approve", "web") == 0
     receiver.close()
     assert [b["rule"] for b in receiver.bodies] == ["new exec: /bin/x /bin/sh"]
+
+
+ENV = {"MINIHIDS_DATA": "/d", "MINIHIDS_DOCKER_SOCKET": "/s", "MINIHIDS_TETRAGON_LOG": "/t.log",
+       "MINIHIDS_NOTIFY_URL": "http://n/", "MINIHIDS_FALCO_HEALTH": "http://f/healthz",
+       "MINIHIDS_LEARN_HOURS": "24", "MINIHIDS_LISTEN": "0.0.0.0", "MINIHIDS_PORT": "9000",
+       "MINIHIDS_FALCO_CONFIG": "/c.yaml", "MINIHIDS_FALCO_URL": "http://core:9000"}
+
+
+def test_environment_sets_defaults(monkeypatch):
+    for name, value in ENV.items():
+        monkeypatch.setenv(name, value)
+    a = cli.build_parser().parse_args(["run"])
+    assert (str(a.data), a.docker_socket, str(a.tetragon_log), a.notify_url, a.falco_health,
+            a.learn_hours, a.listen, a.port, str(a.falco_config), a.falco_url) == (
+        "/d", "/s", "/t.log", "http://n/", "http://f/healthz", 24.0, "0.0.0.0", 9000,
+        "/c.yaml", "http://core:9000")
+
+
+def test_flag_wins(monkeypatch):
+    monkeypatch.setenv("MINIHIDS_PORT", "9000")
+    a = cli.build_parser().parse_args(["run", "--tetragon-log", "x", "--port", "9100"])
+    assert a.port == 9100
+
+
+def test_defaults_without_environment(monkeypatch):
+    for name in ENV:
+        monkeypatch.delenv(name, raising=False)
+    a = cli.build_parser().parse_args(["run", "--tetragon-log", "x"])
+    assert (a.listen, a.port, a.learn_hours, a.falco_config) == ("127.0.0.1", 8732, 72.0, None)
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["run"])
+
+
+def test_falco_config_written_private(tmp_path):
+    path = tmp_path / "falco.yaml"
+    path.write_text("old")
+    cli.write_falco_config(path, "http://core:8732/", "tok-_123")
+    text = path.read_text()
+    assert 'url: "http://core:8732/ingest/falco/tok-_123"' in text
+    assert "json_output: true" in text and "webserver:" in text
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_module_runs():
+    done = subprocess.run([sys.executable, "-m", "hids.live", "--help"], cwd=ROOT,
+                          capture_output=True, text=True)
+    assert done.returncode == 0 and "docker-proxy" in done.stdout

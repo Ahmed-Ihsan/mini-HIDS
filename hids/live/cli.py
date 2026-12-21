@@ -40,12 +40,30 @@ def load_token(data: Path) -> str:
     if len(token) >= 32:  # anything shorter is damaged, and an empty one opens the door
         return token
     token = secrets.token_urlsafe(32)
-    draft = data / "token.tmp"
+    _write_private(file, token)
+    return token
+
+
+def write_falco_config(path: Path, base_url: str, token: str) -> None:
+    """Tell Falco where to send alerts. A file, so the token is not on a command line."""
+    text = ("json_output: true\n"
+            "buffered_outputs: false\n"
+            "http_output:\n"
+            "  enabled: true\n"
+            f'  url: "{base_url.rstrip("/")}/ingest/falco/{token}"\n'
+            "webserver:\n"
+            "  enabled: true\n"
+            "  listen_address: 0.0.0.0\n")
+    _write_private(path, text)
+
+
+def _write_private(path: Path, text: str) -> None:
+    """Replace `path` in one step, readable by its owner only."""
+    draft = path.with_name(path.name + ".tmp")
     draft.unlink(missing_ok=True)
     with os.fdopen(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
-        f.write(token)
-    draft.replace(file)
-    return token
+        f.write(text)
+    draft.replace(path)
 
 
 def safe(text: str) -> str:
@@ -66,7 +84,10 @@ def _now() -> datetime:
 
 def _cmd_run(a) -> int:
     engine = _engine(a, a.notify_url, a.learn_hours)
-    server = make_ingest_server(engine, load_token(a.data), port=a.port)
+    token = load_token(a.data)
+    server = make_ingest_server(engine, token, host=a.listen, port=a.port)
+    if a.falco_config:
+        write_falco_config(a.falco_config, a.falco_url or f"http://127.0.0.1:{a.port}", token)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     stop = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -188,10 +209,12 @@ def _cmd_docker_proxy(a) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    env = os.environ.get  # the packaged install is configured this way; flags win
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--data", type=Path, default=Path("data/live"),
+    common.add_argument("--data", type=Path, default=Path(env("MINIHIDS_DATA", "data/live")),
                         help="where profiles, alerts and the token are kept")
-    common.add_argument("--docker-socket", default="/var/run/docker.sock")
+    common.add_argument("--docker-socket",
+                        default=env("MINIHIDS_DOCKER_SOCKET", "/var/run/docker.sock"))
     p = argparse.ArgumentParser(prog="minihids",
                                 description="Alerts when a container does something new.")
     sub = p.add_subparsers(dest="command", required=True)
@@ -202,17 +225,25 @@ def build_parser() -> argparse.ArgumentParser:
         return c
 
     run = command("run", _cmd_run, "watch: follow Tetragon and receive Falco alerts")
-    run.add_argument("--tetragon-log", type=Path, required=True)
-    run.add_argument("--notify-url", help="Falcosidekick URL")
-    run.add_argument("--falco-health", help="Falco /healthz URL")
-    run.add_argument("--learn-hours", type=float, default=72)
-    run.add_argument("--port", type=int, default=8732)
+    log = env("MINIHIDS_TETRAGON_LOG")
+    run.add_argument("--tetragon-log", type=Path, default=log, required=not log)
+    run.add_argument("--notify-url", default=env("MINIHIDS_NOTIFY_URL"), help="Falcosidekick URL")
+    run.add_argument("--falco-health", default=env("MINIHIDS_FALCO_HEALTH"),
+                     help="Falco /healthz URL")
+    run.add_argument("--learn-hours", type=float, default=env("MINIHIDS_LEARN_HOURS", "72"))
+    run.add_argument("--listen", default=env("MINIHIDS_LISTEN", "127.0.0.1"),
+                     help="address the Falco endpoint listens on")
+    run.add_argument("--port", type=int, default=env("MINIHIDS_PORT", "8732"))
+    run.add_argument("--falco-config", type=Path, default=env("MINIHIDS_FALCO_CONFIG"),
+                     help="write Falco's settings, token included, to this file")
+    run.add_argument("--falco-url", default=env("MINIHIDS_FALCO_URL"),
+                     help="how Falco reaches this endpoint")
     command("status", _cmd_status, "is it watching, and what needs you")
     command("show", _cmd_show, "what was learned about a container").add_argument("name")
     approve = command("approve", _cmd_approve, "start alerting for a container")
     approve.add_argument("name", nargs="?")
     approve.add_argument("--all", action="store_true", help="every container in review")
-    approve.add_argument("--notify-url", default=os.environ.get("MINIHIDS_NOTIFY_URL"))
+    approve.add_argument("--notify-url", default=env("MINIHIDS_NOTIFY_URL"))
     command("rate", _cmd_rate, "alerts per watched hour since approval")
     forget = command("forget", _cmd_forget, "remove a learned key")
     forget.add_argument("name")
