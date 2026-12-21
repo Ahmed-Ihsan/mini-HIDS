@@ -39,3 +39,21 @@
 ## روابط
 - التصميم: docs/superpowers/specs/2026-12-22-minihids-platform-design.md
 - خطة M0 وM1: docs/superpowers/plans/2026-12-22-minihids-live-m0-m1.md
+
+## مؤجلات من مراجعة النواة (M1)
+- تنبيهات ما ظهر أثناء المراجعة (`approve`) لا تُرسل كإشعارات.
+- تزامن `approve` مع `run` على قاعدة البيانات يحتاج `BEGIN IMMEDIATE`.
+- سؤال Docker وفحص صحة Falco يتمان تحت قفل المحرك فيؤخران الأحداث.
+- حالة سباق نادرة عند تدوير ملف Tetragon (استعمال `fstat` على الملف المفتوح).
+- بعد توقف طويل يُقرأ السجل كله إلى الذاكرة دفعة واحدة.
+- المسار الافتراضي `--data` نسبي: `status` من مجلد آخر يقول إن المراقبة متوقفة.
+- اسم الحاوية القادم من Falco عند تعذر Docker قد يحمل البادئة المؤقتة.
+- ذاكرة أسماء الحاويات تنمو بلا حد.
+- `tests/collect/test_scripts.py::test_shellcheck_clean` يفشل من قبل هذا العمل (SC2329 في `collect/record.sh`).
+
+## للمرحلة M3
+- ألا تراقب الأداة حاوياتها (Falco وTetragon).
+- إخفاء الـtoken من سطر أوامر Falco.
+- ضبط `--export-file-perm` وإغلاق منفذ gRPC في Tetragon.
+- وسيط للقراءة فقط أمام مقبس Docker.
+- استثناء لإنذار Falco الكاذب مع فحص صحة Postgres (`pg_isready`).
