@@ -80,7 +80,8 @@ services:
     command: ["--export-filename", "/var/log/tetragon/tetragon.log",
               "--export-file-max-size-mb", "100", "--export-file-max-backups", "5",
               "--export-file-perm", "644", "--server-address", "",
-              "--health-server-address", ""]
+              "--health-server-address", "",
+              "--export-denylist", '{"event_set": ["PROCESS_EXIT"]}']
     volumes:
       - /sys/kernel/btf/vmlinux:/var/lib/tetragon/btf:ro
       - ./policies:/etc/tetragon/tetragon.tp.d:ro
