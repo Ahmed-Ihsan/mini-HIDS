@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Date | 2026-12-22 |
-| Status | Draft, awaiting review |
+| Status | Approved (2026-12-22) |
 | Related | [PRD](../../PRD.md) (this is an early, different form of its Phase 3) |
 
 ## 1. Goal
@@ -154,6 +154,6 @@ v0.1 is done when:
 If Tetragon fails on any of these, the fallback is to feed profiles from Falco rules that emit the
 same events. That needs its own design note.
 
-## 10. Open question
+## 10. Licence
 
-Licence for miniHids itself (the repository has none). Apache-2.0 is suggested.
+Apache-2.0. The repository has no LICENSE file yet; it is added with the first release work.
