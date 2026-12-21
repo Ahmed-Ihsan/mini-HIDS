@@ -50,6 +50,8 @@ code: it depends only on the standard library and `pyyaml`, so the image stays s
 |---|---|---|
 | `sources.falco` | Turns a Falco JSON message into an `Alert` | event types |
 | `sources.tetragon` | Follows the export file and yields `Event`s | event types |
+| `identity` | Container ID to (name, image ID), through the Docker API | none |
+| `health` | Sensor liveness and loss counters | none |
 | `normalize` | Turns an `Event` into a profile key (section 4.2) | event types |
 | `profile` | Learns keys, answers "is this new?" | store |
 | `alerts` | Merges repeats, sets status | store |
@@ -107,7 +109,8 @@ last seen, status (`open`, `normal`, `dangerous`).
 
 A security tool must not go blind silently.
 
-- No data from a sensor for a set time, or dropped events reported by a sensor: dashboard banner and
+- No data from Tetragon for a set time, a failing Falco health endpoint (Falco is silent when
+  nothing is wrong), or dropped events reported by a sensor: dashboard banner and
   a notification.
 - Unparseable events are counted and shown, never fatal.
 - The read position in the Tetragon file is stored, and file rotation is followed, so a restart
@@ -121,6 +124,8 @@ A security tool must not go blind silently.
 - Arguments are not part of profile keys. In alert evidence, values that look like secrets are masked.
 - The dashboard binds to loopback. Changes require a token and reject cross-site requests.
 - The Falco ingest endpoint requires a token.
+- Looking up containers needs the Docker socket, which is root-equivalent. The packaged install
+  (M3) puts a read-only proxy in front of it.
 - Out of scope: an attacker who already has root on the host can disable the sensors.
 
 ## 7. Testing and success
