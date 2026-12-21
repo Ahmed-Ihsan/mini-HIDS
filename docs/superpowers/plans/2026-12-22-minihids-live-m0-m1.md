@@ -73,7 +73,7 @@ spec:
 - [ ] **Step 3:** Write `run.sh`: start the stack, then in `minihids-probe` run `sh -c 'echo x > /tmp/probe'`, `cat /etc/shadow`, `curl -s https://example.com`; recreate the container once; collect output; keep only lines whose container ID is a probe container's.
 - [ ] **Step 4:** Run it. Expected: each of the four Tetragon event kinds and at least one Falco alert, each carrying a container ID.
 - [ ] **Step 5:** Read every fixture line for host paths, user names and secrets; remove them.
-- [ ] **Step 6:** Record in `docs/runs/2026-12-22-m0-probe.md`: kernel, versions and digests, which fields carry identity, events per second per policy, CPU and memory of both sensors (`docker stats`), licences, and go / no-go.
+- [ ] **Step 6:** Record in `docs/runs/2026-12-22-m0-probe.md`: kernel, versions and digests, which fields carry identity, events per second per policy, how each sensor reports dropped events, CPU and memory of both sensors (`docker stats`), licences, and go / no-go.
 - [ ] **Step 7:** Commit `chore(live): probe Falco and Tetragon on Docker`.
 
 ---
@@ -285,7 +285,9 @@ def test_silent_tetragon_reported():    # seen at T0, problems(T0 + 11 min) name
 **Consumes:** everything above. **Produces:**
 - `Engine(resolver, profiles, alerts, notifier, health)`: `handle_event(e: Event, now)`, `handle_falco(a: FalcoAlert, now)`, `approve(name: str, now)`
 - `make_ingest_server(engine, token: str, host="127.0.0.1", port=8732)`: `POST /ingest/falco/<token>`, body ≤ 64 KiB. The token is in the path because Falco's HTTP output is assumed unable to add headers (confirm in Task 1)
-- `minihids run --data DIR --tetragon-log FILE [--notify-url URL] [--falco-health URL] [--learn-hours 72] [--port 8732]`; `minihids status`; `minihids show NAME`; `minihids approve NAME`; `minihids alerts`; `minihids mark ID normal|dangerous`
+- `minihids run --data DIR --tetragon-log FILE [--notify-url URL] [--falco-health URL] [--learn-hours 72] [--port 8732]`; `minihids status`; `minihids show NAME`; `minihids approve NAME`; `minihids forget NAME NUMBER` (removes the key with that number in `show`); `minihids alerts`; `minihids mark ID normal|dangerous`
+
+`status` runs in another process, so `run` stores counters and current health problems through `Store`. `run` checks health every 30 s, polls `--falco-health`, and sends each new problem once as a notification. A new image ID for a known container name raises one `info` alert. Falco output is masked like other evidence.
 
 Profile alerts: severity `warning`, reason `new <kind>: <key parts>`, evidence = masked binary, parent, arguments or path. Falco alerts: reason = rule name; host alerts use `Container("host", "")`. A Falco event-drop message counts as a health problem, not a container alert. The token is generated once into `DIR/token` (mode 0600). Printed text has control characters escaped. The read cursor is saved after the lines are handled.
 
@@ -298,9 +300,13 @@ def test_bad_line_counted_not_fatal(): # counters["unparsed"] == 1, next event h
 def test_ingest_requires_token():      # wrong token 404, right token 200, 65 KiB body 413
 def test_cli_escapes_control_chars():  # path with "\x1b[2J\n" never printed raw
 def test_live_imports_stdlib_only():   # fresh interpreter: import hids.live.cli; no polars/numpy/yaml/hids.bench in sys.modules
+def test_forget_key():                  # removed key alerts again when watching
+def test_new_image_notice():           # same name, new image id -> one info alert
+def test_health_notified_once():       # silent tetragon -> one notification over two checks; status shows it
+def test_falco_drop_is_health():       # drop message -> counter and problem, no container alert
 def test_replay_fixtures():            # Task 1 fixtures end to end: learning, approve, one unseen exec -> exactly 1 profile alert
 ```
 
 - [ ] **Step 2–4:** Fail, implement, pass; then `uv run pytest -q` for the whole repository, expect no new failures.
 - [ ] **Step 5:** Live check with the Task 1 stack and `--learn-hours 0.05`: learn, approve, run `docker exec minihids-probe sh -c 'id'`, expect one alert naming the container. Record it in the M0 run note.
-- [ ] **Step 6:** Commit `feat(live): minihids run, status and approve`.
+- [ ] **Step 6:** Commit `feat(live): minihids engine, service and commands`.
