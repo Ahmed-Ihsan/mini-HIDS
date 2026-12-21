@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import http.client
+import sqlite3
+import sys
 import threading
 import urllib.request
-from dataclasses import asdict
-from datetime import datetime
+from collections import defaultdict, deque
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from hids.live.alerts import Alert, Alerts
@@ -19,6 +21,8 @@ from hids.live.store import Store
 
 FALCO_DROP_RULE = "Falco internal: syscall event drop"
 HOST = Container("host", "")
+NEW_PER_MINUTE = 30  # per container; beyond it, unique names would fill disk and phones
+_FLOOD = "too many new behaviours: further ones are only counted"
 
 
 class Engine:
@@ -34,6 +38,8 @@ class Engine:
         self.health = health
         self._lock = threading.RLock()
         self._notified: set[str] = set()
+        self._recent: defaultdict[Container, deque] = defaultdict(deque)
+        self._full: set[str] = set()
 
     def count(self, name: str) -> None:
         with self._lock:
@@ -59,8 +65,12 @@ class Engine:
                 return
             self._notice_new_image(container, now)
             key = profile_key(e)
-            if self.profiles.observe(container, key, now) == "new":
-                self._raise("profile", "warning", container, _reason(key), _evidence(e), now, key)
+            seen = self.profiles.observe(container, key, now)
+            if seen == "new":
+                self._raise_new(container, key, e, now)
+            elif seen == "full":
+                self.health.count("not_learned_profile_full")
+                self._full.add(container.name)
 
     def handle_falco(self, a: FalcoAlert, now: datetime) -> None:
         with self._lock:
@@ -83,14 +93,14 @@ class Engine:
                     for key in self.profiles.approve(container, now)]
 
     def forget(self, name: str, number: int) -> ProfileKey:
-        """Remove the learned key with that number (from 1, as `show` lists them)."""
+        """Remove the learned key with that number, as `show` lists it."""
         with self._lock:
             container = self.latest(name, None)
-            keys = self.profiles.keys(container)
-            if not 1 <= number <= len(keys):
+            key = dict(self.profiles.numbered(container)).get(number)
+            if key is None:
                 raise ValueError(f"{name} has no key number {number}")
-            self.profiles.remove(container, keys[number - 1])
-            return keys[number - 1]
+            self.profiles.remove(container, key)
+            return key
 
     def latest(self, name: str, now: datetime | None) -> Container:
         """The newest profile of a container name."""
@@ -105,6 +115,10 @@ class Engine:
             if falco_health_url:
                 self.health.report("falco", None if _answers(falco_health_url)
                                    else "falco health check failed")
+            self.health.report("docker", getattr(self.resolver, "problem", None))
+            if self._full:
+                self.health.report("profiles", "profile full, no longer learning: "
+                                   + ", ".join(sorted(self._full)))
             problems = self.health.problems(now)
             for problem in problems:
                 if problem not in self._notified:
@@ -116,9 +130,21 @@ class Engine:
                                              "notifications_dropped": self.notifier.dropped})
             self.store.set_meta("heartbeat", now.isoformat())
 
+    def _raise_new(self, container: Container, key: ProfileKey, e: Event,
+                   now: datetime) -> None:
+        reason = _reason(key)
+        if not self.alerts.standing("profile", container, reason):
+            recent = self._recent[container]
+            while recent and now - recent[0] >= timedelta(minutes=1):
+                recent.popleft()
+            if len(recent) >= NEW_PER_MINUTE:
+                self._raise("profile", "warning", container, _FLOOD, _evidence(e), now)
+                return
+            recent.append(now)
+        self._raise("profile", "warning", container, reason, _evidence(e), now, key)
+
     def _notice_new_image(self, container: Container, now: datetime) -> None:
-        known = [c for c, _ in self.profiles.list(now) if c.name == container.name]
-        if known and container not in known:
+        if not self.profiles.exists(container) and self.profiles.has_other_image(container):
             self._raise("profile", "info", container, "new image: learning again",
                         container.image_id, now)
 
@@ -133,14 +159,35 @@ class Engine:
 def follow(engine: Engine, log: Path, now: datetime) -> int:
     """Handle what was added to the export file. Returns the number of lines.
 
-    The position is saved afterwards, so a crash repeats lines rather than losing them."""
+    The position is saved afterwards, so a crash or a database error repeats lines rather
+    than losing them. A line that fails for any other reason would fail again: skip it."""
     cursor = Cursor(**engine.store.get_meta("cursor", {}))
     lines, moved = read_new(log, cursor)
+    if moved.lost:
+        engine.health.lost("tetragon", now)
     for line in lines:
-        engine.handle_line(line, now)
+        try:
+            engine.handle_line(line, now)
+        except sqlite3.Error:
+            raise
+        except Exception as e:
+            _failed(engine, e, now)
     if moved != cursor:
-        engine.store.set_meta("cursor", asdict(moved))
+        engine.store.set_meta("cursor", {"inode": moved.inode, "offset": moved.offset})
     return len(lines)
+
+
+def tick(engine: Engine, log: Path, now: datetime) -> None:
+    """`follow`, for the run loop: nothing may end the watcher."""
+    try:
+        follow(engine, log, now)
+    except Exception as e:
+        _failed(engine, e, now)
+
+
+def _failed(engine: Engine, error: Exception, now: datetime) -> None:
+    print(f"error: {type(error).__name__}: {str(error)!r}", file=sys.stderr, flush=True)
+    engine.health.error(f"internal error: {type(error).__name__}", now)
 
 
 def _reason(key: ProfileKey) -> str:

@@ -41,6 +41,11 @@ class Alerts:
             key.kind if key else None, key.parts if key else None)
         return _alert(row), is_new
 
+    def standing(self, source: str, container: Container, reason: str) -> bool:
+        """Whether a repeat would be counted on an existing alert."""
+        return self._store.standing_alert(
+            container.name, container.image_id, source, reason) is not None
+
     def mark(self, alert_id: int, status: str) -> None:
         if status not in STATUSES:
             raise ValueError(f"status must be one of {', '.join(STATUSES)}")

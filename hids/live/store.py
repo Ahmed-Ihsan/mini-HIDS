@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS profiles (
     id INTEGER PRIMARY KEY, name TEXT NOT NULL, image_id TEXT NOT NULL,
     review_at TEXT NOT NULL, approved_at TEXT, UNIQUE (name, image_id));
 CREATE TABLE IF NOT EXISTS keys (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,   -- never reused: `forget` names keys by it
     profile_id INTEGER NOT NULL, kind TEXT NOT NULL, parts TEXT NOT NULL,
     status TEXT NOT NULL, UNIQUE (profile_id, kind, parts));
 CREATE TABLE IF NOT EXISTS alerts (
@@ -49,6 +50,18 @@ class Store:
         rows = self._query("SELECT * FROM profiles WHERE name=? AND image_id=?", name, image_id)
         return rows[0] if rows else None
 
+    def has_other_image(self, name: str, image_id: str) -> bool:
+        return bool(self._query("SELECT 1 FROM profiles WHERE name=? AND image_id != ? LIMIT 1",
+                                name, image_id))
+
+    def key_count(self, profile_id: int) -> int:
+        return self._query("SELECT COUNT(*) FROM keys WHERE profile_id=?", profile_id)[0][0]
+
+    def standing_alert(self, name: str, image_id: str, source: str, reason: str) -> int | None:
+        rows = self._query("SELECT id FROM alerts WHERE name=? AND image_id=? AND source=? "
+                           "AND reason=? AND status != 'normal'", name, image_id, source, reason)
+        return rows[0]["id"] if rows else None
+
     def profiles(self) -> list[sqlite3.Row]:
         return self._query("SELECT * FROM profiles ORDER BY id")
 
@@ -56,7 +69,8 @@ class Store:
         self._write("INSERT OR IGNORE INTO profiles (name, image_id, review_at) VALUES (?,?,?)",
                     name, image_id, review_at.isoformat())
 
-    def approve_profile(self, profile_id: int, when: datetime) -> list[tuple[str, list[str]]]:
+    def approve_profile(self, profile_id: int,
+                        when: datetime) -> list[tuple[int, str, list[str]]]:
         """Mark approved, and drop and return what was still pending."""
         with self._lock, self._db:
             pending = self.keys(profile_id, "pending")
@@ -73,18 +87,18 @@ class Store:
         return rows[0]["status"] if rows else None
 
     def put_key(self, profile_id: int, kind: str, parts: tuple[str, ...], status: str) -> None:
-        self._write("INSERT INTO keys VALUES (?,?,?,?) ON CONFLICT (profile_id, kind, parts) "
-                    "DO UPDATE SET status=excluded.status",
+        self._write("INSERT INTO keys (profile_id, kind, parts, status) VALUES (?,?,?,?) "
+                    "ON CONFLICT (profile_id, kind, parts) DO UPDATE SET status=excluded.status",
                     profile_id, kind, json.dumps(parts), status)
 
     def delete_key(self, profile_id: int, kind: str, parts: tuple[str, ...]) -> None:
         self._write("DELETE FROM keys WHERE profile_id=? AND kind=? AND parts=?",
                     profile_id, kind, json.dumps(parts))
 
-    def keys(self, profile_id: int, status: str) -> list[tuple[str, list[str]]]:
-        rows = self._query("SELECT kind, parts FROM keys WHERE profile_id=? AND status=? "
-                           "ORDER BY rowid", profile_id, status)
-        return [(r["kind"], json.loads(r["parts"])) for r in rows]
+    def keys(self, profile_id: int, status: str) -> list[tuple[int, str, list[str]]]:
+        rows = self._query("SELECT id, kind, parts FROM keys WHERE profile_id=? AND status=? "
+                           "ORDER BY id", profile_id, status)
+        return [(r["id"], r["kind"], json.loads(r["parts"])) for r in rows]
 
     # alerts
     def add_alert(self, source: str, severity: str, name: str, image_id: str, reason: str,
@@ -92,11 +106,9 @@ class Store:
                   parts: tuple[str, ...] | None) -> tuple[sqlite3.Row, bool]:
         """Count a repeat on the alert still standing, or start a new one."""
         with self._lock, self._db:
-            standing = self._query(
-                "SELECT id FROM alerts WHERE name=? AND image_id=? AND source=? AND reason=? "
-                "AND status != 'normal'", name, image_id, source, reason)
+            standing = self.standing_alert(name, image_id, source, reason)
             if standing:
-                alert_id = standing[0]["id"]
+                alert_id = standing
                 self._db.execute("UPDATE alerts SET count=count+1, last_seen=? WHERE id=?",
                                  (when.isoformat(), alert_id))
             else:

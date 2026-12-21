@@ -1,14 +1,15 @@
 import json
+import sqlite3
 from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
 from hids.live.alerts import Alerts
-from hids.live.engine import Engine, follow
+from hids.live.engine import Engine, follow, tick
 from hids.live.events import Event, FalcoAlert
 from hids.live.health import Health
-from hids.live.identity import Container
+from hids.live.identity import Container, DockerResolver
 
 from tests.live.conftest import H, T0
 
@@ -175,6 +176,114 @@ def test_replay_fixtures(build):
     # example.com answered from another network: the known limit of keying on addresses
     assert [a.reason for a in engine.alerts.list()] == [
         "new connect: /usr/bin/curl 172.66.147.0/24 443"]
-    engine.handle_event(Event("exec", "abc123abc123", "/usr/bin/id", T0, parent="/usr/bin/runc"),
-                        T0 + 75 * H)
+    engine.handle_event(Event("exec", "abc123abc123", "/usr/bin/id", T0, parent="/usr/bin/runc",
+                              runtime_parent=True), T0 + 75 * H)
     assert engine.alerts.list()[-1].reason == "new exec: /usr/bin/id <runtime>"
+
+
+def watching_web(build):
+    engine, sent = build()
+    engine.handle_event(exec_event("/bin/a"), T0)
+    engine.approve("web", T0 + 73 * H)
+    return engine, sent
+
+
+def test_one_bad_line_does_not_stop_the_rest(build, tmp_path, monkeypatch):
+    engine, _ = build()
+    handled = []
+
+    def handle(line, now):
+        if line == "poison":
+            raise RuntimeError("boom")
+        handled.append(line)
+
+    monkeypatch.setattr(engine, "handle_line", handle)
+    log = tmp_path / "tetragon.log"
+    log.write_text("poison\nnext\n")
+    assert follow(engine, log, T0) == 2
+    assert handled == ["next"]
+    assert "internal error: RuntimeError" in engine.health.problems(T0)
+
+
+def test_database_error_keeps_the_position(build, tmp_path, monkeypatch):
+    engine, _ = build()
+
+    def locked(line, now):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(engine, "handle_line", locked)
+    log = tmp_path / "tetragon.log"
+    log.write_text("a\n")
+    with pytest.raises(sqlite3.OperationalError):
+        follow(engine, log, T0)
+    assert engine.store.get_meta("cursor") is None
+
+
+def test_tick_survives_any_error(build, tmp_path):
+    engine, _ = build()
+    unreadable = tmp_path / "tetragon.log"
+    unreadable.mkdir()                                   # reading it raises OSError
+    tick(engine, unreadable, T0)
+    assert engine.health.problems(T0) == ["internal error: IsADirectoryError"]
+
+
+def test_lost_events_are_a_problem(build, tmp_path):
+    engine, _ = build()
+    log = tmp_path / "tetragon.log"
+    log.write_text("{}\n")
+    follow(engine, log, T0)
+    log.rename(tmp_path / "gone")
+    log.write_text("{}\n")
+    follow(engine, log, T0)
+    assert "tetragon dropped events" in engine.health.problems(T0)
+
+
+def test_event_handling_does_not_scan_every_profile(build, monkeypatch):
+    engine, _ = build()
+    monkeypatch.setattr(engine.profiles, "list",
+                        lambda now: pytest.fail("scanned all profiles for one event"))
+    engine.handle_event(exec_event("/bin/a"), T0)
+
+
+def test_flood_of_new_behaviour_is_rolled_up(build):
+    engine, sent = watching_web(build)
+    now = T0 + 80 * H
+    for i in range(100):
+        engine.handle_event(exec_event(f"/tmp/x{i}"), now)
+    alerts = engine.alerts.list()
+    assert len(alerts) == 31 and len(sent.alerts) == 31
+    assert (alerts[-1].reason, alerts[-1].count) == (
+        "too many new behaviours: further ones are only counted", 70)
+    engine.handle_event(exec_event("/tmp/x0"), now)      # a standing alert still counts
+    assert engine.alerts.list()[0].count == 2
+    engine.handle_event(exec_event("/tmp/later"), now + 2 * M)
+    assert engine.alerts.list()[-1].reason == "new exec: /tmp/later /bin/sh"
+
+
+def test_full_profile_is_a_problem(build, store):
+    engine, _ = build()
+    engine.profiles.max_keys = 2
+    for i in range(4):
+        engine.handle_event(exec_event(f"/tmp/x{i}"), T0)
+    assert len(engine.profiles.keys(Container("web", "sha256:1"))) == 2
+    assert engine.health.counters["not_learned_profile_full"] == 2
+    engine.check_health(T0)
+    assert any("web" in p and "full" in p for p in store.get_meta("problems"))
+
+
+def test_forget_numbers_do_not_shift(build):
+    engine, _ = build()
+    for name in "abcde":
+        engine.handle_event(exec_event(f"/bin/{name}"), T0)
+    numbers = {k.parts[0]: n for n, k in engine.profiles.numbered(Container("web", "sha256:1"))}
+    engine.forget("web", numbers["/bin/b"])
+    engine.forget("web", numbers["/bin/d"])
+    left = [k.parts[0] for k in engine.profiles.keys(Container("web", "sha256:1"))]
+    assert left == ["/bin/a", "/bin/c", "/bin/e"]
+
+
+def test_unreachable_docker_is_a_problem(build):
+    engine, sent = build(DockerResolver("/nonexistent/docker.sock"))
+    engine.handle_event(exec_event("/bin/a"), T0)
+    engine.check_health(T0)
+    assert [a.reason for a in sent.alerts] == ["cannot reach Docker: FileNotFoundError"]

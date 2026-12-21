@@ -13,7 +13,8 @@ from dataclasses import dataclass
 
 _ID = re.compile(r"[0-9a-f]{12,64}")
 _RECREATE_PREFIX = re.compile(r"^[0-9a-f]{12}_")  # Compose renames while replacing
-_RETRY_S = 60
+_RETRY_GONE_S = 60
+_RETRY_ERROR_S = 5
 
 
 @dataclass(frozen=True)
@@ -39,7 +40,8 @@ class DockerResolver:
         self._socket_path = socket_path
         self._clock = clock
         self._found: dict[str, Container] = {}
-        self._failed: dict[str, float] = {}
+        self._retry_at: dict[str, float] = {}
+        self.problem: str | None = None  # set while Docker cannot be asked at all
 
     def resolve(self, container_id: str) -> Container | None:
         if not _ID.fullmatch(container_id):
@@ -47,26 +49,33 @@ class DockerResolver:
         if container_id in self._found:
             return self._found[container_id]
         now = self._clock()
-        if now - self._failed.get(container_id, -_RETRY_S) < _RETRY_S:
+        if now < self._retry_at.get(container_id, now):
             return None
-        container = self._inspect(container_id)
+        try:
+            container = self._inspect(container_id)
+            self.problem = None
+        except (OSError, http.client.HTTPException, ValueError, KeyError) as e:
+            self.problem = f"cannot reach Docker: {type(e).__name__}"
+            self._retry_at[container_id] = now + _RETRY_ERROR_S
+            return None
         if container is None:
-            self._failed[container_id] = now
+            self._retry_at[container_id] = now + _RETRY_GONE_S
         else:
             self._found[container_id] = container
         return container
 
     def _inspect(self, container_id: str) -> Container | None:
+        """`None` if there is no such container; raises if Docker cannot answer."""
         connection = _UnixConnection(self._socket_path)
         try:
             connection.request("GET", f"/containers/{container_id}/json")
             response = connection.getresponse()
-            if response.status != 200:
+            if response.status == 404:
                 return None
+            if response.status != 200:
+                raise http.client.HTTPException(f"status {response.status}")
             data = json.load(response)
             name = _RECREATE_PREFIX.sub("", data["Name"].lstrip("/"))
             return Container(name, data["Image"])
-        except (OSError, http.client.HTTPException, ValueError, KeyError):
-            return None
         finally:
             connection.close()

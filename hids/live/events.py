@@ -31,6 +31,7 @@ class Event:
     ip: str = ""
     port: int = 0
     proto: str = ""
+    runtime_parent: bool = False  # started by the container runtime, from the host
 
 
 @dataclass(frozen=True)

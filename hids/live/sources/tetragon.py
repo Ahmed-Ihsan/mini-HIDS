@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from hids.live.events import Event, ParseError, clip, parse_time
@@ -17,6 +17,7 @@ class Cursor:
     """How far the export file has been read."""
     inode: int = 0
     offset: int = 0
+    lost: bool = field(default=False, compare=False)  # lines vanished before being read
 
 
 def parse_line(line: str) -> Event | None:
@@ -38,18 +39,18 @@ def _exec_event(body: dict, time: str) -> Event | None:
     process = body["process"]
     if not process.get("docker"):
         return None
-    parent = body.get("parent", {}).get("binary", "")
+    parent = body.get("parent", {})
+    parent_binary = parent.get("binary", "")
+    # the runtime runs on the host; a file merely named like it, inside a container, is not it
+    runtime = "" if parent.get("docker") else PurePosixPath(parent_binary).name
     binary = process["binary"]
-    if _is_runtime_setup(binary, process.get("arguments", ""), parent):
+    # `runc init`, which every `docker exec` runs inside the container first
+    if (runtime == "runc" and binary.startswith("/proc/self/fd/")
+            and process.get("arguments") == "init"):
         return None
     return Event("exec", process["docker"], clip(binary), parse_time(time),
-                 parent=clip(parent), args=clip(process.get("arguments")))
-
-
-def _is_runtime_setup(binary: str, arguments: str, parent: str) -> bool:
-    """`runc init`, which every `docker exec` runs inside the container first."""
-    return (binary.startswith("/proc/self/fd/") and arguments == "init"
-            and PurePosixPath(parent).name == "runc")
+                 parent=clip(parent_binary), args=clip(process.get("arguments")),
+                 runtime_parent=runtime == "runc" or runtime.startswith("containerd-shim"))
 
 
 def _kprobe_event(body: dict, time: str) -> Event | None:
@@ -80,27 +81,32 @@ def read_new(path: Path, cursor: Cursor) -> tuple[list[str], Cursor]:
     except FileNotFoundError:
         return [], cursor
     lines: list[str] = []
-    offset = cursor.offset
+    offset, lost = cursor.offset, False
     if stat.st_ino != cursor.inode:
         if cursor.inode:
-            lines = _drain_rotated(path, cursor)
+            lines, lost = _drain_rotated(path, cursor)
         offset = 0
     elif stat.st_size < offset:
         offset = 0
     new, offset = _complete_lines(path, offset)
-    return lines + new, Cursor(stat.st_ino, offset)
+    return lines + new, Cursor(stat.st_ino, offset, lost)
 
 
-def _drain_rotated(path: Path, cursor: Cursor) -> list[str]:
-    """The rest of the file we were reading, and of any rotated after it."""
-    rotated = sorted(path.parent.glob(f"{path.stem}-*{path.suffix}"))  # named by time
-    for i, old in enumerate(rotated):
-        if old.stat().st_ino == cursor.inode:
-            lines, _ = _complete_lines(old, cursor.offset)
-            for later in rotated[i + 1:]:
-                lines += _complete_lines(later, 0)[0]
-            return lines
-    return []
+def _drain_rotated(path: Path, cursor: Cursor) -> tuple[list[str], bool]:
+    """The rest of the file we were reading and of any rotated after it, and whether
+    something could not be read: Tetragon deletes old files while we look."""
+    lines: list[str] = []
+    found = lost = False
+    for old in sorted(path.parent.glob(f"{path.stem}-*{path.suffix}")):  # named by time
+        try:
+            if not found and old.stat().st_ino != cursor.inode:
+                continue
+            start = 0 if found else cursor.offset
+            found = True
+            lines += _complete_lines(old, start)[0]
+        except OSError:
+            lost = True
+    return lines, lost or not found
 
 
 def _complete_lines(path: Path, offset: int) -> tuple[list[str], int]:

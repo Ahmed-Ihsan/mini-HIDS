@@ -14,16 +14,20 @@ from hids.live.events import Event
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 _HEX = re.compile(r"(?=[a-f]*\d)[0-9a-f]{8,}", re.I)  # with a digit, so not a word
 
-_NAME = r"[\w-]*(?:password|passwd|pwd|token|secret|api[_-]?key)[\w-]*"
+# These run on attacker-controlled text, so none may backtrack: a name is scanned once
+# for a keyword, then consumed possessively.
+_KEYED = r"(?=[\w-]*?(?:password|passwd|pwd|token|secret|api[_-]?key))[\w-]++"
+_NAME = r"(?<![\w-])" + _KEYED
 _VALUE = r"""(?:"[^"]*"|'[^']*'|[^\s"']+)"""
 _SECRETS = [re.compile(p, re.I) for p in (
     r"(authorization:\s*(?:bearer|basic|token)\s+)" + _VALUE,
     r"(://[^/\s:@]+:)[^\s/@]+(?=@)",                  # user:password@host
     rf"({_NAME}=){_VALUE}",
-    rf"((?<![\w/])--?{_NAME}\s+){_VALUE}",            # --token x
-    rf"({_NAME}:[ \t]+){_VALUE}",                     # X-Api-Key: x
-    r"(\b(?:mysql|mariadb)\S*\s[^\n]*?\s-p)[^\s]+",   # mysql -pSECRET
+    rf"((?<![\w/-])--?{_KEYED}\s+){_VALUE}",           # --token x
+    rf"({_NAME}:[ \t]+){_VALUE}",                      # X-Api-Key: x
 )]
+_MYSQL = re.compile(r"\b(?:mysql|mariadb)", re.I)
+_MYSQL_PASSWORD = re.compile(r"(\s-p)[^\s]+")            # mysql -pSECRET
 
 
 @dataclass(frozen=True)
@@ -34,18 +38,13 @@ class ProfileKey:
 
 def profile_key(e: Event) -> ProfileKey:
     if e.kind == "exec":
-        return ProfileKey("exec", (e.binary, _parent(e.parent)))
+        # `docker exec` records runc or the shim as the parent, seemingly at random
+        return ProfileKey("exec", (e.binary, "<runtime>" if e.runtime_parent else e.parent))
     if e.kind == "connect":
         return ProfileKey("connect", (e.binary, _network(e.ip), str(e.port)))
     if e.kind == "listen":
         return ProfileKey("listen", (e.binary, e.proto, str(e.port)))
     return ProfileKey("write", (e.binary, generalize_dir(e.path)))
-
-
-def _parent(path: str) -> str:
-    """`docker exec` records runc or the shim as the parent, seemingly at random."""
-    name = PurePosixPath(path).name
-    return "<runtime>" if name == "runc" or name.startswith("containerd-shim") else path
 
 
 def _network(ip: str) -> str:
@@ -69,6 +68,7 @@ def _generated(name: str) -> bool:
 
 
 def mask_secrets(text: str) -> str:
-    for pattern in _SECRETS:
+    patterns = [*_SECRETS, _MYSQL_PASSWORD] if _MYSQL.search(text) else _SECRETS
+    for pattern in patterns:
         text = pattern.sub(r"\1***", text)
     return text

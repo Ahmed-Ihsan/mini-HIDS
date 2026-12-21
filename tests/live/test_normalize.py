@@ -1,3 +1,4 @@
+import time
 from datetime import datetime, timezone
 
 import pytest
@@ -32,7 +33,12 @@ def test_exec_key():
 
 @pytest.mark.parametrize("parent", ["/usr/bin/runc", "/usr/bin/containerd-shim-runc-v2"])
 def test_runtime_parents_are_one(parent):
-    assert profile_key(event("exec", parent=parent)).parts[1] == "<runtime>"
+    key = profile_key(event("exec", parent=parent, runtime_parent=True))
+    assert key.parts[1] == "<runtime>"
+
+
+def test_parent_merely_named_like_the_runtime_is_kept():
+    assert profile_key(event("exec", parent="/tmp/runc")).parts[1] == "/tmp/runc"
 
 
 @pytest.mark.parametrize("ip,network", [
@@ -64,3 +70,13 @@ def test_masked(raw):
                                  "-s -o /dev/null https://example.com:8080/a@b"])
 def test_ordinary_text_untouched(raw):
     assert mask_secrets(raw) == raw
+
+
+@pytest.mark.parametrize("text", [
+    "a" * 4096, "-" * 4096, "token" * 800, "--" + "token" * 800, "mysql " * 680,
+    "mysql-" * 680, "://a:" * 800, "password:" * 450, "authorization:" * 290,
+])
+def test_masking_attacker_text_is_fast(text):
+    started = time.perf_counter()
+    mask_secrets(text)
+    assert time.perf_counter() - started < 0.1

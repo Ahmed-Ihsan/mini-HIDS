@@ -4,6 +4,8 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 from hids.live import cli
 from hids.live.alerts import Alerts
 from hids.live.identity import Container
@@ -72,3 +74,11 @@ def test_live_imports_stdlib_only():
             "bad = [m for m in ('polars', 'numpy', 'yaml', 'torch', 'hids.bench') "
             "if m in sys.modules]; assert not bad, bad")
     subprocess.run([sys.executable, "-c", code], cwd=ROOT, check=True)
+
+
+@pytest.mark.parametrize("broken", ["", "short"])
+def test_unusable_token_is_replaced(tmp_path, broken):
+    (tmp_path / "token").write_text(broken)
+    token = cli.load_token(tmp_path)
+    assert len(token) >= 32 and (tmp_path / "token").read_text() == token
+    assert stat.S_IMODE((tmp_path / "token").stat().st_mode) == 0o600

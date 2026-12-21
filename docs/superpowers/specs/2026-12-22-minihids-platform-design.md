@@ -80,6 +80,8 @@ A profile belongs to (container name, image ID).
 - `watching`: a key that is not in the profile raises an alert.
 - A new image ID starts a new profile in `learning`, with a visible notice.
 
+A profile holds at most 5000 keys; a full profile is reported as a health problem.
+
 ### 4.2 Profile keys
 
 | Kind | Key |
@@ -101,6 +103,8 @@ last seen, status (`open`, `normal`, `dangerous`).
 
 - The same reason on the same container is one alert with a counter. Only its first occurrence
   sends a notification.
+- At most 30 new profile alerts per container per minute; the rest are counted on one summary
+  alert, so that unique names cannot fill the disk or the user's phone.
 - **Normal** on a profile alert adds the key to the profile. On a Falco alert it only closes the
   alert; Falco rules are not changed.
 - **Dangerous** keeps the alert on record and does not add the key.

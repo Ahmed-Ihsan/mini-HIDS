@@ -12,6 +12,7 @@ class Health:
         self._seen: dict[str, datetime] = {}
         self._lost: dict[str, datetime] = {}
         self._reported: dict[str, str] = {}
+        self._errors: dict[str, datetime] = {}
 
     def seen(self, source: str, now: datetime) -> None:
         """Data arrived. Only for sensors that are never quiet when healthy."""
@@ -24,6 +25,11 @@ class Health:
         """A sensor said it dropped events."""
         self.count(f"{source}_drops")
         self._lost[source] = now
+
+    def error(self, problem: str, now: datetime) -> None:
+        """Something failed in the watcher itself; shown for a while after the last time."""
+        self.count("errors")
+        self._errors[problem] = now
 
     def report(self, source: str, problem: str | None) -> None:
         """Set, or with `None` clear, a problem found by checking."""
@@ -39,4 +45,5 @@ class Health:
                   for source, last in self._seen.items() if now - last > limit]
         lost = [f"{source} dropped events" for source, when in self._lost.items()
                 if now - when <= limit]
-        return silent + lost + list(self._reported.values())
+        errors = [problem for problem, when in self._errors.items() if now - when <= limit]
+        return silent + lost + errors + list(self._reported.values())

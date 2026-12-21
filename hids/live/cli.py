@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from hids.live.alerts import Alerts
-from hids.live.engine import Engine, follow
+from hids.live.engine import Engine, tick
 from hids.live.health import Health
 from hids.live.identity import DockerResolver
 from hids.live.notify import Notifier
@@ -33,11 +33,18 @@ def data_dir(path: Path) -> Path:
 def load_token(data: Path) -> str:
     file = data / "token"
     try:
-        with os.fdopen(os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
-            f.write(secrets.token_urlsafe(32))
-    except FileExistsError:
-        pass
-    return file.read_text().strip()
+        token = file.read_text().strip()
+    except FileNotFoundError:
+        token = ""
+    if len(token) >= 32:  # anything shorter is damaged, and an empty one opens the door
+        return token
+    token = secrets.token_urlsafe(32)
+    draft = data / "token.tmp"
+    draft.unlink(missing_ok=True)
+    with os.fdopen(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+        f.write(token)
+    draft.replace(file)
+    return token
 
 
 def safe(text: str) -> str:
@@ -69,9 +76,12 @@ def _cmd_run(a) -> int:
     checked = 0.0
     try:
         while not stop.is_set():
-            follow(engine, a.tetragon_log, _now())
+            tick(engine, a.tetragon_log, _now())
             if time.monotonic() - checked >= _HEALTH_EVERY_S:
-                engine.check_health(_now(), a.falco_health)
+                try:
+                    engine.check_health(_now(), a.falco_health)
+                except Exception as e:  # a full disk must not stop the watching
+                    print(f"error: health check: {safe(str(e))}", file=sys.stderr, flush=True)
                 checked = time.monotonic()
             stop.wait(1)
     finally:
@@ -104,7 +114,7 @@ def _cmd_show(a) -> int:
     now = _now()
     container = engine.latest(a.name, now)
     print(f"{safe(container.name)}  {engine.profiles.state(container, now)}")
-    for number, key in enumerate(engine.profiles.keys(container), 1):
+    for number, key in engine.profiles.numbered(container):
         print(f"{number:4}  {key.kind}  {safe(' | '.join(key.parts))}")
     for key in engine.profiles.keys(container, "pending"):
         print(f"   ?  {key.kind}  {safe(' | '.join(key.parts))}  (seen during review)")

@@ -124,3 +124,44 @@ def test_real_fixtures_parse():
     assert {e.kind for e in events if e} == {"exec", "connect", "listen", "write"}
     assert {e.path for e in events if e and e.kind == "write"} >= {"/tmp/probe", "/run/nginx.pid"}
     assert not any(e.binary.startswith("/proc/self/fd/") for e in events if e)
+
+
+def fake_runtime_line(binary, args, parent):
+    """An exec whose parent is a process *inside* the container."""
+    return json.dumps({"time": TIME, "process_exec": {
+        "process": {"binary": binary, "arguments": args, "docker": "abc123"},
+        "parent": {"binary": parent, "docker": "abc123"}}})
+
+
+def test_host_parent_is_the_runtime():
+    assert parse_line(exec_line(parent="/usr/bin/runc")).runtime_parent
+    assert not parse_line(exec_line(parent="/bin/sh")).runtime_parent
+
+
+@pytest.mark.parametrize("parent", ["/tmp/runc", "/tmp/containerd-shim"])
+def test_runtime_name_inside_a_container_fools_nothing(parent):
+    event = parse_line(fake_runtime_line("/proc/self/fd/3", "init", parent))
+    assert event is not None and not event.runtime_parent
+
+
+def test_lost_rotated_file_is_flagged(tmp_path):
+    log = tmp_path / "tetragon.log"
+    log.write_text("a\n")
+    _, cur = read_new(log, Cursor())
+    assert not cur.lost
+    log.rename(tmp_path / "elsewhere")        # rotated and already cleaned up
+    log.write_text("z\n")
+    lines, cur = read_new(log, cur)
+    assert lines == ["z"] and cur.lost
+
+
+def test_unreadable_rotated_file_is_skipped_and_flagged(tmp_path):
+    log = tmp_path / "tetragon.log"
+    log.write_text("a\n")
+    _, cur = read_new(log, Cursor())
+    old = tmp_path / "tetragon-2026-12-22T10-00-00.000.log"
+    log.rename(old)
+    old.chmod(0)
+    log.write_text("z\n")
+    lines, cur = read_new(log, cur)
+    assert lines == ["z"] and cur.lost
