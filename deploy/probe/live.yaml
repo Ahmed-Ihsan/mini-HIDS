@@ -1,0 +1,17 @@
+# Added on top of compose.yaml by live-check.sh: the sensors feed a running minihids.
+services:
+  falco:
+    network_mode: host            # to reach minihids on the host's loopback
+    command: ["falco", "-o", "json_output=true", "-o", "stdout_output.enabled=true",
+              "-o", "buffered_outputs=false",
+              "-o", "http_output.enabled=true",
+              "-o", "http_output.url=http://127.0.0.1:8732/ingest/falco/${MINIHIDS_TOKEN:?}",
+              "-o", "webserver.enabled=true", "-o", "webserver.listen_address=127.0.0.1"]
+  tetragon:
+    command: ["--export-filename", "/var/log/tetragon/tetragon.log",
+              "--export-file-max-size-mb", "100", "--export-file-perm", "644",
+              "--server-address", ""]
+    volumes:
+      - /sys/kernel/btf/vmlinux:/var/lib/tetragon/btf:ro
+      - ./policies:/etc/tetragon/tetragon.tp.d:ro
+      - ../../data/probe/tetragon:/var/log/tetragon
