@@ -11,6 +11,8 @@ next to Falco's rules for known attacks. It is young: the false-alarm rate is st
 docker compose -f deploy/compose.yaml up -d --build
 ```
 
+It has a web dashboard (Arabic and English) on the host's loopback address.
+
 See [deploy/README.md](deploy/README.md), including what it needs privileges for.
 
 ## Project structure

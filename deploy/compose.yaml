@@ -54,6 +54,25 @@ services:
              "import os, sys; sys.exit(not os.path.exists('/run/minihids/falco.yaml'))"]
       interval: 5s
 
+  dashboard:              # http://127.0.0.1:8733, address with key: deploy/minihids dashboard-url
+    <<: [*service, *hardened]
+    image: minihids:0.1.0
+    command: ["dashboard"]
+    user: "65532:65532"
+    depends_on: [core]
+    networks: [internal, local]
+    ports: ["127.0.0.1:${MINIHIDS_DASHBOARD_PORT:-8733}:8733"]   # this host only
+    labels: {io.minihids.component: dashboard}
+    environment:
+      MINIHIDS_DATA: /var/lib/minihids
+      MINIHIDS_DASHBOARD_LISTEN: 0.0.0.0
+      MINIHIDS_DASHBOARD_PORT: ${MINIHIDS_DASHBOARD_PORT:-8733}
+      MINIHIDS_LEARN_HOURS: ${MINIHIDS_LEARN_HOURS:-72}
+      MINIHIDS_NOTIFY_URL: ${MINIHIDS_NOTIFY_URL:-}
+    tmpfs: [/tmp]
+    volumes:
+      - data:/var/lib/minihids
+
   falco:
     <<: *service
     image: falcosecurity/falco:0.45.2@sha256:1562a643953f938e02f47319b5214d93a235f11f646d60e9b8a516fd5a64698e
@@ -99,6 +118,8 @@ services:
 
 networks:
   internal: {internal: true}
+  local:                  # lets a port be published, with no way out to the internet
+    driver_opts: {com.docker.network.bridge.enable_ip_masquerade: "false"}
   egress: {}
 
 volumes:

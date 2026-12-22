@@ -12,7 +12,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 minihids() { ./minihids "$@" </dev/null; }
 
 running=$("${compose[@]}" ps --status running --services)
-for service in docker-proxy core falco tetragon; do
+for service in docker-proxy core dashboard falco tetragon; do
   grep -qx "$service" <<<"$running" || fail "$service is not running"
 done
 
@@ -34,6 +34,16 @@ learned=$(minihids show "$probe")
 grep -q 'write .* /tmp$' <<<"$learned" || fail "no write event: is the write policy loaded?"
 grep -q 'connect .* 127.0.0.0/24' <<<"$learned" || fail "no connect event: is its policy loaded?"
 minihids alerts | grep "$probe" | grep -q 'Read sensitive file' || fail "no Falco alert arrived"
+
+board="http://$("${compose[@]}" port dashboard 8733)"
+[ "$(curl -s -o /dev/null -w '%{http_code}' "$board/api/state")" = 401 ] ||
+  fail "the dashboard answers without its key"
+key=$(minihids dashboard-url | sed 's/.*#key=//' | tr -d '\r')
+curl -sf -H @- -o /dev/null "$board/api/state" <<<"Authorization: Bearer $key" ||
+  fail "the dashboard does not answer with its key"
+"${compose[@]}" exec -T dashboard python -c \
+  "import socket; socket.create_connection(('1.1.1.1', 443), 3)" >/dev/null 2>&1 &&
+  fail "the dashboard can reach the internet"
 
 core=$("${compose[@]}" ps -q core)
 docker inspect -f '{{range .Mounts}}{{.Source}} {{end}}' "$core" | grep -q docker.sock &&

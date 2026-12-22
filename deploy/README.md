@@ -7,7 +7,17 @@ Needs Linux with BTF (`/sys/kernel/btf/vmlinux`), Docker and Compose.
 docker compose -f deploy/compose.yaml up -d --build
 ```
 
-Then:
+Then open the dashboard. This prints its address, with the key it needs:
+
+```bash
+deploy/minihids dashboard-url
+```
+
+It listens on this host only. From another computer, forward the port over SSH
+(`ssh -L 8733:127.0.0.1:8733 your-server`) and open the same address. Treat the address like a
+password: whoever has it can approve behaviour.
+
+Or use the command line:
 
 | Command | |
 |---|---|
@@ -28,6 +38,8 @@ Settings and notifications: copy `.env.example` to `.env`.
   Docker socket.
 - Our own services hold as little as possible: only `docker-proxy` has the Docker socket, and it
   answers one question, a container's name and image.
+- The dashboard has no Docker socket and no way out to the internet. It is published on
+  `127.0.0.1` and asks for its key.
 - Nothing can reach the outside except `falcosidekick`, which runs only if you enable it.
 - Whoever already has root on the host can switch all of this off.
 
