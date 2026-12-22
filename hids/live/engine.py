@@ -38,7 +38,11 @@ class Engine:
         self.notifier = notifier
         self.health = health
         self._lock = threading.RLock()
-        self._notified: set[str] = set()
+        self._notified: set[str] = set(store.get_meta("notified", []))  # across restarts
+        self._checks = 0
+        self._falco_failures = 0
+        self._expected: set[str] = set()
+        self._ignored: set[str] = set()
         self._recent: defaultdict[Container, deque] = defaultdict(deque)
         self._full: set[str] = set()
         self._checked_at: datetime | None = None
@@ -46,6 +50,13 @@ class Engine:
     def count(self, name: str) -> None:
         with self._lock:
             self.health.count(name)
+
+    def expect(self, kinds: set[str], now: datetime) -> None:
+        """Event kinds that are never quiet in this install. Their absence means a tracing
+        policy did not load, which exec events would hide."""
+        self._expected = kinds
+        for kind in kinds:
+            self.health.seen(f"tetragon {kind} events", now)
 
     def handle_line(self, line: str, now: datetime) -> None:
         """One line of the Tetragon export file."""
@@ -57,6 +68,8 @@ class Engine:
                 self.health.count("unparsed")
                 return
             if event:
+                if event.kind in self._expected:
+                    self.health.seen(f"tetragon {event.kind} events", now)
                 self.handle_event(event, now)
 
     def handle_event(self, e: Event, now: datetime) -> None:
@@ -66,6 +79,7 @@ class Engine:
                 self.health.count("unresolved")
                 return
             if container.ignored:  # our sensors: not profiled, but Falco still watches them
+                self._ignored.add(container.name)
                 return
             self._notice_new_image(container, now)
             key = profile_key(e)
@@ -146,25 +160,30 @@ class Engine:
 
     def check_health(self, now: datetime, falco_health_url: str | None = None) -> None:
         with self._lock:
-            if self._checked_at:
-                step = min((now - self._checked_at).total_seconds(), _WATCH_STEP_S)
-                self.store.set_meta("watched_s",
-                                    self.store.get_meta("watched_s", 0) + max(step, 0))
-            self._checked_at = now
-            if falco_health_url:
-                self.health.report("falco", None if _answers(falco_health_url)
-                                   else "falco health check failed")
+            if falco_health_url:  # twice in a row: it starts after us
+                self._falco_failures = (0 if _answers(falco_health_url)
+                                        else self._falco_failures + 1)
+                self.health.report("falco", "falco health check failed"
+                                   if self._falco_failures >= 2 else None)
             self.health.report("docker", getattr(self.resolver, "problem", None))
             if self._full:
                 self.health.report("profiles", "profile full, no longer learning: "
                                    + ", ".join(sorted(self._full)))
+            if self._checked_at and not self.health.blind(now):
+                step = min((now - self._checked_at).total_seconds(), _WATCH_STEP_S)
+                self.store.set_meta("watched_s",
+                                    self.store.get_meta("watched_s", 0) + max(step, 0))
+            self._checked_at = now
             problems = self.health.problems(now)
             for problem in problems:
                 if problem not in self._notified:
                     self.notifier.send(Alert(0, "profile", "warning", Container("minihids", ""),
                                              problem, "", 1, now, now, "open"))
-            self._notified = set(problems)
+            self._checks += 1  # just after a restart not everything has been checked twice
+            self._notified = set(problems) | (self._notified if self._checks <= 2 else set())
+            self.store.set_meta("notified", sorted(self._notified))
             self.store.set_meta("problems", problems)
+            self.store.set_meta("ignored", sorted(self._ignored))
             self.store.set_meta("counters", {**self.health.counters,
                                              "notifications_dropped": self.notifier.dropped})
             self.store.set_meta("heartbeat", now.isoformat())

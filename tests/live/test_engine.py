@@ -363,3 +363,99 @@ def test_rate_lists_only_watching(build):
     engine, _ = build()
     engine.handle_event(exec_event("/bin/a"), T0)
     assert engine.rates(T0 + H) == []
+
+
+def restarted(build):
+    engine, sent = build()
+    return engine, sent
+
+
+DOWN = "http://127.0.0.1:1/healthz"
+
+
+def test_falco_still_starting_is_not_a_problem(build):
+    engine, sent = build()
+    engine.check_health(T0, DOWN)
+    assert sent.alerts == []
+    engine.check_health(T0 + 30 * S, DOWN)
+    assert [a.reason for a in sent.alerts] == ["falco health check failed"]
+
+
+def test_standing_problem_is_not_resent_after_restart(build):
+    engine, _ = build()
+    for i in range(2):
+        engine.check_health(T0 + i * 30 * S, DOWN)
+    again, sent = restarted(build)
+    for i in range(2, 8):
+        again.check_health(T0 + i * 30 * S, DOWN)
+    assert sent.alerts == []
+
+
+def test_problem_that_returns_later_is_sent_again(build, store):
+    engine, sent = build()
+    engine.health.report("x", "broken")
+    engine.check_health(T0)
+    engine.health.report("x", None)
+    for i in range(1, 5):
+        engine.check_health(T0 + i * 30 * S)
+    engine.health.report("x", "broken")
+    engine.check_health(T0 + 5 * 30 * S)
+    assert [a.reason for a in sent.alerts] == ["broken", "broken"]
+
+
+def line(kind_json):
+    return json.dumps({"time": T0.isoformat(), **kind_json})
+
+
+EXEC = line({"process_exec": {"process": {"binary": "/a", "docker": ID}}})
+WRITE = line({"process_kprobe": {
+    "process": {"binary": "/a", "docker": ID}, "function_name": "security_file_permission",
+    "args": [{"file_arg": {"path": "/tmp/x", "permission": "-rw-r--r--"}}]}})
+
+
+def test_missing_event_kind_is_a_problem(build):
+    engine, sent = build()
+    engine.expect({"write"}, T0)
+    for minute in range(12):
+        engine.handle_line(EXEC, T0 + minute * M)          # alive, but no write policy
+    engine.check_health(T0 + 11 * M)
+    assert ["write events" in a.reason for a in sent.alerts] == [True]
+
+
+def test_expected_event_kind_arriving_is_fine(build):
+    engine, sent = build(Resolver((ID, OWN)))              # our own containers count too
+    engine.expect({"write"}, T0)
+    engine.handle_line(WRITE, T0 + 10 * M)
+    engine.check_health(T0 + 11 * M)
+    assert sent.alerts == []
+
+
+def test_blind_time_is_not_watched_time(build):
+    engine, _ = build()
+    engine.handle_event(exec_event("/bin/a"), T0)
+    start = watch(engine, T0 + 73 * H, 0)
+    engine.approve("web", start)
+    start = watch(engine, start, 1)
+    engine.health.report("docker", "cannot reach Docker: x")
+    engine.resolver.problem = "cannot reach Docker: x"
+    start = watch(engine, start, 1)
+    (_, hours, _, _), = engine.rates(start)
+    assert hours == pytest.approx(1.0, abs=0.02)
+
+
+def test_full_profile_or_falco_down_still_counts_as_watching(build):
+    engine, _ = build()
+    engine.handle_event(exec_event("/bin/a"), T0)
+    start = watch(engine, T0 + 73 * H, 0)
+    engine.approve("web", start)
+    engine.health.report("profiles", "profile full, no longer learning: web")
+    start = watch(engine, start, 1)
+    (_, hours, _, _), = engine.rates(start)
+    assert hours == pytest.approx(1.0, abs=0.02)
+
+
+def test_ignored_containers_are_listed(build, store):
+    engine, _ = build(Resolver((ID, OWN)))
+    engine.handle_event(exec_event("/bin/a"), T0)
+    engine.check_health(T0)
+    assert store.get_meta("ignored") == ["minihids-falco-1"]

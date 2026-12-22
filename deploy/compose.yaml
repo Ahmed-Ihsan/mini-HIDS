@@ -39,6 +39,8 @@ services:
       MINIHIDS_FALCO_CONFIG: /run/minihids/falco.yaml
       MINIHIDS_FALCO_URL: http://core:8732
       MINIHIDS_FALCO_HEALTH: http://falco:8765/healthz
+      # our own database writes and health checks keep these flowing while policies work
+      MINIHIDS_EXPECT_EVENTS: write,connect
       MINIHIDS_LEARN_HOURS: ${MINIHIDS_LEARN_HOURS:-72}
       MINIHIDS_NOTIFY_URL: ${MINIHIDS_NOTIFY_URL:-}
     tmpfs: [/tmp]
@@ -70,7 +72,8 @@ services:
 
   tetragon:
     <<: *service
-    image: quay.io/cilium/tetragon:v1.8.0@sha256:5ed9088a1582131d71b06c98e0d549a37a71ae63ab13aabefc7a47553c822a9d
+    build: {context: .., dockerfile: deploy/tetragon.Dockerfile}   # policies baked in
+    image: minihids-tetragon:0.1.0
     privileged: true
     pid: host
     cgroup: host
@@ -84,7 +87,6 @@ services:
               "--export-denylist", '{"event_set": ["PROCESS_EXIT"]}']
     volumes:
       - /sys/kernel/btf/vmlinux:/var/lib/tetragon/btf:ro
-      - ./policies:/etc/tetragon/tetragon.tp.d:ro
       - export:/var/log/tetragon
 
   falcosidekick:          # optional: docker compose --profile notify ...

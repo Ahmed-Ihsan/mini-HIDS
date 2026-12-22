@@ -13,13 +13,22 @@ import socketserver
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
-from hids.live.identity import OWN_LABEL, _UnixConnection
+from hids.live.identity import OWN_LABEL, _UnixConnection, has_own_label
 
 _INSPECT = re.compile(r"/containers/[0-9a-f]{12,64}/json")
 
 
 def make_proxy(listen_path: str,
                docker_socket: str) -> socketserver.ThreadingUnixStreamServer:
+    def ask(path: str) -> tuple[int, dict | None]:
+        connection = _UnixConnection(docker_socket)
+        try:
+            connection.request("GET", path)
+            response = connection.getresponse()
+            return response.status, json.load(response) if response.status == 200 else None
+        finally:
+            connection.close()
+
     class Handler(BaseHTTPRequestHandler):
         timeout = 5
 
@@ -32,20 +41,21 @@ def make_proxy(listen_path: str,
         def do_GET(self):  # noqa: N802 (http.server API)
             if not _INSPECT.fullmatch(self.path):
                 return self._answer(404)
-            connection = _UnixConnection(docker_socket)
             try:
-                connection.request("GET", self.path)
-                response = connection.getresponse()
-                if response.status != 200:
-                    return self._answer(404 if response.status == 404 else 502)
-                found = json.load(response)
-                labels = (found.get("Config") or {}).get("Labels") or {}
-                body = {"Name": found["Name"], "Image": found["Image"], "Config": {"Labels": {
-                    name: value for name, value in labels.items() if name == OWN_LABEL}}}
+                status, found = ask(self.path)
+                if status != 200:
+                    return self._answer(404 if status == 404 else 502)
+                labels = {}
+                if has_own_label(found):  # only if set on the container, not its image
+                    status, image = ask(f"/images/{found['Image']}/json")
+                    if status not in (200, 404):
+                        return self._answer(502)
+                    if not (status == 200 and has_own_label(image)):
+                        labels = {OWN_LABEL: found["Config"]["Labels"][OWN_LABEL]}
+                body = {"Name": found["Name"], "Image": found["Image"],
+                        "Config": {"Labels": labels}}
             except (OSError, http.client.HTTPException, ValueError, KeyError):
                 return self._answer(502)  # not "gone": the watcher must hear that we failed
-            finally:
-                connection.close()
             self._answer(200, json.dumps(body).encode())
 
         def _answer(self, status: int, body: bytes = b"") -> None:

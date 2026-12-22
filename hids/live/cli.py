@@ -95,6 +95,7 @@ def _cmd_run(a) -> int:
     print(f"watching {a.tetragon_log}; Falco endpoint http://127.0.0.1:{a.port}"
           f"/ingest/falco/<token in {a.data / 'token'}>", flush=True)
     engine.health.seen("tetragon", _now())  # so a sensor that never writes is noticed
+    engine.expect({kind for kind in a.expect_events.split(",") if kind}, _now())
     checked = 0.0
     try:
         while not stop.is_set():
@@ -125,6 +126,9 @@ def _cmd_status(a) -> int:
     for name, value in engine.store.get_meta("counters", {}).items():
         if value:
             print(f"  {name}: {value}")
+    ignored = engine.store.get_meta("ignored", [])
+    if ignored:
+        print(f"  not profiled (our own): {', '.join(map(safe, ignored))}")
     for container, state in engine.profiles.list(now):
         print(f"{safe(container.name)}  {state}  {len(engine.profiles.keys(container))} keys")
     print(f"open alerts: {len(engine.alerts.list('open'))}")
@@ -230,6 +234,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--notify-url", default=env("MINIHIDS_NOTIFY_URL"), help="Falcosidekick URL")
     run.add_argument("--falco-health", default=env("MINIHIDS_FALCO_HEALTH"),
                      help="Falco /healthz URL")
+    run.add_argument("--expect-events", default=env("MINIHIDS_EXPECT_EVENTS", ""),
+                     help="event kinds whose absence is a problem, such as write,connect")
     run.add_argument("--learn-hours", type=float, default=env("MINIHIDS_LEARN_HOURS", "72"))
     run.add_argument("--listen", default=env("MINIHIDS_LISTEN", "127.0.0.1"),
                      help="address the Falco endpoint listens on")

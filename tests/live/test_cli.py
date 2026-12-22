@@ -163,3 +163,15 @@ def test_module_runs():
     done = subprocess.run([sys.executable, "-m", "hids.live", "--help"], cwd=ROOT,
                           capture_output=True, text=True)
     assert done.returncode == 0 and "docker-proxy" in done.stdout
+
+
+def test_status_names_what_it_does_not_profile(tmp_path, capsys):
+    Store(tmp_path / "live.db").set_meta("ignored", ["minihids-falco-1"])
+    assert run(tmp_path, "status") == 0
+    assert "not profiled (our own): minihids-falco-1" in capsys.readouterr().out
+
+
+def test_expected_events_come_from_the_environment(monkeypatch):
+    monkeypatch.setenv("MINIHIDS_EXPECT_EVENTS", "write,connect")
+    assert cli.build_parser().parse_args(["run", "--tetragon-log", "x"]).expect_events == (
+        "write,connect")

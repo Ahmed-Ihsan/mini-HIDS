@@ -20,6 +20,7 @@ docker run -d --name "$probe" "$image" >/dev/null
 sleep 5
 docker exec "$probe" true
 docker exec "$probe" cat /etc/shadow >/dev/null
+docker exec "$probe" sh -c 'echo x > /tmp/written; curl -s -o /dev/null http://127.0.0.1/'
 sleep 40   # one health check cycle
 
 status=$(minihids status)
@@ -29,6 +30,9 @@ $status"
 grep -q "^$probe " <<<"$status" || fail "no events from $probe (Tetragon or the proxy)"
 grep -q '^minihids-' <<<"$(grep -v "^$probe " <<<"$status")" &&
   fail "our own containers are being profiled"
+learned=$(minihids show "$probe")
+grep -q 'write .* /tmp$' <<<"$learned" || fail "no write event: is the write policy loaded?"
+grep -q 'connect .* 127.0.0.0/24' <<<"$learned" || fail "no connect event: is its policy loaded?"
 minihids alerts | grep "$probe" | grep -q 'Read sensitive file' || fail "no Falco alert arrived"
 
 core=$("${compose[@]}" ps -q core)

@@ -90,3 +90,15 @@ def test_stale_socket_replaced(docker):
         path = Path(directory) / "proxy.sock"
         path.write_text("left over from before a restart")
         make_proxy(str(path), docker.path).server_close()
+
+
+def test_label_baked_into_the_image_does_not_exempt_it(docker, proxy):
+    docker.containers["sha256:1"] = {"Config": {"Labels": {"io.minihids.component": "x"}}}
+    assert not DockerResolver(proxy).resolve(ID).ignored
+    assert not DockerResolver(docker.path).resolve(ID).ignored     # asked directly, too
+
+
+def test_image_without_the_label_keeps_it(docker, proxy):
+    docker.containers["sha256:1"] = {"Config": {"Labels": {"maintainer": "x"}}}
+    assert DockerResolver(proxy).resolve(ID).ignored
+    assert DockerResolver(docker.path).resolve(ID).ignored

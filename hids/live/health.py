@@ -38,6 +38,14 @@ class Health:
         else:
             self._reported[source] = problem
 
+    def blind(self, now: datetime) -> bool:
+        """Whether behaviour could be passing unseen right now."""
+        limit = self._silent_after
+        return (any(now - last > limit for last in self._seen.values())
+                or ("tetragon" in self._lost and now - self._lost["tetragon"] <= limit)
+                or any(now - when <= limit for when in self._errors.values())
+                or "docker" in self._reported)
+
     def problems(self, now: datetime) -> list[str]:
         limit = self._silent_after
         minutes = int(limit.total_seconds() // 60)
