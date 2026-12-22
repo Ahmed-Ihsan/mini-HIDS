@@ -13,9 +13,18 @@ Then open the dashboard. This prints its address, with the key it needs:
 deploy/minihids dashboard-url
 ```
 
-It listens on this host only. From another computer, forward the port over SSH
-(`ssh -L 8733:127.0.0.1:8733 your-server`) and open the same address. Treat the address like a
-password: whoever has it can approve behaviour.
+It listens on this host only (port 833). From another computer, forward it over SSH with
+`ssh -L 8833:127.0.0.1:833 your-server`, then open the same address with 8833 in it.
+
+Treat the address like a password: whoever has it can approve behaviour. If it leaked:
+
+```bash
+deploy/minihids dashboard-url --new-key
+docker compose -f deploy/compose.yaml restart dashboard
+```
+
+Rootless Docker cannot publish a port under 1024: set `MINIHIDS_DASHBOARD_PORT` in `.env`, and
+know that another user of the host could then take the port over while the dashboard is down.
 
 Or use the command line:
 

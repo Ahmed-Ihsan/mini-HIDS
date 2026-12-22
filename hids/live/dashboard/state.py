@@ -9,9 +9,10 @@ from hids.live.alerts import Alert
 from hids.live.engine import Engine
 from hids.live.health import STALE
 from hids.live.identity import Container
+from hids.live.normalize import visible
 
 KINDS = ("exec", "connect", "listen", "write")
-MAX_ALERTS = 500  # the newest; a page cannot usefully hold more
+MAX_ALERTS = 500  # a page cannot usefully hold more; open ones go first
 _BUCKETS = 12
 
 
@@ -20,17 +21,26 @@ def overview(engine: Engine, now: datetime, learn_hours: float = 72) -> dict:
     running = beat is not None and now - datetime.fromisoformat(beat) <= STALE
     alerts = sorted(engine.alerts.list(), key=lambda a: a.last_seen, reverse=True)
     open_alerts = Counter(a.container.name for a in alerts if a.status == "open")
+    unsettled = [a for a in alerts if a.status == "open"]
+    crit = sum(a.source == "falco" for a in unsettled)
+    # what still needs a decision must never be pushed out by what is newer
+    chosen = sorted(alerts, key=lambda a: (a.status != "open",
+                                           a.status == "open" and a.source != "falco",
+                                           -a.last_seen.timestamp()))[:MAX_ALERTS]
+    chosen.sort(key=lambda a: a.last_seen, reverse=True)
     containers = [_row(engine, c, state, open_alerts[c.name], now)
                   for c, state in _latest(engine, now).values()]
     rates = engine.rates(now)
     return {
         "now": now.isoformat(), "last_seen": beat, "running": running,
         "learn_hours": learn_hours,
-        "problems": engine.store.get_meta("problems", []),
+        "problems": [visible(p) for p in engine.store.get_meta("problems", [])],
         "counters": engine.store.get_meta("counters", {}),
         "ignored": engine.store.get_meta("ignored", []),
         "containers": containers,
-        "alerts": [_alert(a) for a in alerts[:MAX_ALERTS]], "alerts_total": len(alerts),
+        "alerts": [_alert(a) for a in chosen], "alerts_total": len(alerts),
+        "open": {"crit": crit, "new": len(unsettled) - crit},
+        "open_hidden": len(unsettled) - sum(a.status == "open" for a in chosen),
         "rate": {"alerts": sum(profile for _, _, profile, _ in rates),
                  "hours": max(hours for _, hours, _, _ in rates)} if rates else None,
     }
@@ -38,7 +48,8 @@ def overview(engine: Engine, now: datetime, learn_hours: float = 72) -> dict:
 
 def container(engine: Engine, name: str, now: datetime) -> dict:
     found = engine.latest(name, now)
-    keys = [{"number": number, "kind": key.kind, "parts": list(key.parts), "pending": pending}
+    keys = [{"number": number, "kind": key.kind, "parts": [visible(x) for x in key.parts],
+             "pending": pending}
             for status, pending in (("learned", False), ("pending", True))
             for number, key in engine.profiles.numbered(found, status)]
     curve, since = _curve(engine, found, [k["number"] for k in keys if not k["pending"]], now)
@@ -95,10 +106,11 @@ def _short(image_id: str) -> str:
 
 
 def _alert(a: Alert) -> dict:
-    return {"id": a.id, "source": a.source, "severity": a.severity, "name": a.container.name,
-            "image": _short(a.container.image_id), "reason": a.reason, "evidence": a.evidence,
+    return {"id": a.id, "source": a.source, "severity": a.severity, "name": visible(a.container.name),
+            "image": _short(a.container.image_id), "reason": visible(a.reason),
+            "evidence": visible(a.evidence),
             "count": a.count, "first_seen": a.first_seen.isoformat(),
             "last_seen": a.last_seen.isoformat(), "status": a.status,
             "kind": a.key.kind if a.key else None,
             "external": bool(a.key and a.key.kind == "connect" and _public(a.key.parts[1])),
-            "parts": list(a.key.parts) if a.key else None}
+            "parts": [visible(x) for x in a.key.parts] if a.key else None}

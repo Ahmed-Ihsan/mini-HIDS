@@ -16,6 +16,7 @@ from hids.live.dashboard.server import make_dashboard_server
 from hids.live.engine import Engine, tick
 from hids.live.health import STALE, Health
 from hids.live.identity import DockerResolver
+from hids.live.normalize import visible as safe
 from hids.live.notify import Notifier
 from hids.live.profile import Profiles
 from hids.live.proxy import make_proxy
@@ -64,11 +65,6 @@ def _write_private(path: Path, text: str) -> None:
     with os.fdopen(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
         f.write(text)
     draft.replace(path)
-
-
-def safe(text: str) -> str:
-    """Names and paths are attacker-controlled: nothing may drive the terminal."""
-    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
 
 
 def _engine(a, notify_url: str | None = None, learn_hours: float = 72) -> Engine:
@@ -207,8 +203,7 @@ def _web_token(a) -> str:
 
 def _cmd_dashboard(a) -> int:
     server = make_dashboard_server(_engine(a, a.notify_url), _web_token(a), host=a.listen,
-                                   port=a.port, public_port=a.public_port,
-                                   learn_hours=a.learn_hours)
+                                   port=a.port, learn_hours=a.learn_hours)
     print("dashboard ready; `minihids dashboard-url` prints the address", flush=True)
     with server:
         server.serve_forever()
@@ -216,6 +211,9 @@ def _cmd_dashboard(a) -> int:
 
 
 def _cmd_dashboard_url(a) -> int:
+    if a.new_key:
+        (data_dir(a.data) / "web-token").unlink(missing_ok=True)
+        print("new key; restart the dashboard so that it takes effect", file=sys.stderr)
     print(f"http://127.0.0.1:{a.public_port}/#key={_web_token(a)}")
     return 0
 
@@ -281,12 +279,11 @@ def build_parser() -> argparse.ArgumentParser:
     board = command("dashboard", _cmd_dashboard, "serve the web dashboard")
     board.add_argument("--listen", default=env("MINIHIDS_DASHBOARD_LISTEN", "127.0.0.1"))
     board.add_argument("--port", type=int, default=8733)
-    board.add_argument("--public-port", type=int, default=public,
-                       help="the port the browser uses, when it differs from --port")
     board.add_argument("--notify-url", default=env("MINIHIDS_NOTIFY_URL"))
     board.add_argument("--learn-hours", type=float, default=env("MINIHIDS_LEARN_HOURS", "72"))
     address = command("dashboard-url", _cmd_dashboard_url, "the address to open, with its key")
     address.add_argument("--public-port", type=int, default=public)
+    address.add_argument("--new-key", action="store_true", help="make the old address useless")
     proxy = command("docker-proxy", _cmd_docker_proxy,
                     "answer container lookups, and nothing else, on a unix socket")
     proxy.add_argument("--listen", required=True, help="path of the socket to create")

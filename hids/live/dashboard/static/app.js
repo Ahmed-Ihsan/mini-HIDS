@@ -19,11 +19,12 @@ const T = {
   addUsual:"طبيعي، أضفه للمعتاد", closeIt:"طبيعي، أغلقه", danger:"خطر، احتفظ به", noblock:"miniHids لا يوقف شيئاً. يسجل قرارك فقط.", saved:n=>`سُجل القرار على ${n} تنبيه`, close:"إغلاق", done:"تم",
   image:"الصورة", state:"الحالة", behaviours:"السلوك المتعلم", openA:"تنبيهات", watching:"مراقَبة", reviewS:"تنتظر المراجعة", learnS:"تتعلم",
   kind:{exec:"تشغيل",connect:"اتصال",listen:"استماع",write:"كتابة"},
-  curve:"متى استقر التعلم", curveSub:h=>`عدد السلوكيات المعروفة خلال آخر ${h} ساعة من التسجيل. إن استمر الخط بالصعود فالتعلم لم يكتمل.`, settled:"استقر: لم يظهر جديد منذ مدة", rising:"ما زال يزداد", early:"مبكر للحكم", noCurve:"لا يوجد سجل زمني بعد. يظهر الرسم عندما تتعلم الأداة سلوكاً جديداً.",
+  curve:"متى استقر التعلم", curveSub:h=>`عدد السلوكيات المعروفة خلال آخر ${h} من التسجيل. إن استمر الخط بالصعود فالتعلم لم يكتمل.`, settled:"استقر: لم يظهر جديد منذ مدة", rising:"ما زال يزداد", early:"مبكر للحكم", noCurve:"لا يوجد سجل زمني بعد. يظهر الرسم عندما تتعلم الأداة سلوكاً جديداً.",
   learnedList:"ما تعلمته الأداة", approve:"اعتمد هذه الحاوية", sure:"اضغط ثانية للتأكيد", remove:"احذف", removed:"حُذف من المعتاد", back:"كل الحاويات", pending:"ظهر بعد انتهاء التعلم، ولن يُعتمد", find:"ابحث في ما تعلمته", noKeys:"لا شيء يطابق.", noBoxes:"لم تُرصد أي حاوية بعد.",
   sName:"المستشعر", sRole:"مهمته", ok:"سليم", down:"متعطل", roles:["يكتشف الهجمات المعروفة","يرصد التشغيل والاتصال والكتابة","يخبر باسم الحاوية فقط","يتعلم ويقارن وينبه"],
   problems:"المشاكل الحالية", noProblems:"لا مشاكل.", counters:"عدادات الفقد", cn:{unparsed:"أسطر لم تُفهم",unresolved:"أحداث بلا اسم حاوية",notifications_dropped:"إشعارات لم تُرسل"},
   setL:"مدة التعلم", hoursV:n=>`${n} ساعة`, setO:"غير مراقبة (مكونات الأداة نفسها)", setHow:"تُغيَّر الإعدادات في ملف deploy/.env ثم يعاد التشغيل. اللوحة تعرضها فقط.",
+  openHidden:n=>`${n} تنبيهاً مفتوحاً لا تتسع لها الصفحة. عالج المعروض أو استعمل minihids alerts.`, cut:(a,b)=>`تُعرض ${a} من ${b}. ابحث لتضييق القائمة.`,
   noKey:"تحتاج هذه الصفحة إلى مفتاح. شغّل الأمر التالي وافتح الرابط الذي يطبعه:", offline:"اللوحة لا تصل إلى الخادم. ما تراه قديم.", loading:"يُحمَّل…",
   staleBanner:"المراقب لا يعمل. لا شيء يُرصد الآن.", toSensors:"افتح المستشعرات" },
  en:{ overview:"Operations", alerts:"Alerts", boxes:"Containers", sensors:"Sensors", settings:"Settings",
@@ -42,11 +43,12 @@ const T = {
   addUsual:"Normal, add to usual", closeIt:"Normal, close it", danger:"Dangerous, keep it", noblock:"miniHids blocks nothing. It records your decision.", saved:n=>`Recorded for ${n} alert(s)`, close:"Close", done:"Done",
   image:"Image", state:"State", behaviours:"Learned behaviour", openA:"Alerts", watching:"Watching", reviewS:"Awaiting review", learnS:"Learning",
   kind:{exec:"Runs",connect:"Connects",listen:"Listens",write:"Writes"},
-  curve:"Has learning settled?", curveSub:h=>`Known behaviours over the last ${h} h of records. A line still climbing means it has not learned enough.`, settled:"Settled: nothing new for a while", rising:"Still growing", early:"Too early to say", noCurve:"No timed record yet. The chart appears when something new is learned.",
+  curve:"Has learning settled?", curveSub:h=>`Known behaviours over the last ${h} of records. A line still climbing means it has not learned enough.`, settled:"Settled: nothing new for a while", rising:"Still growing", early:"Too early to say", noCurve:"No timed record yet. The chart appears when something new is learned.",
   learnedList:"What was learned", approve:"Approve this container", sure:"Select again to confirm", remove:"Remove", removed:"Removed from usual", back:"All containers", pending:"Seen after learning ended; will not be approved", find:"Search what was learned", noKeys:"Nothing matches.", noBoxes:"No container has been seen yet.",
   sName:"Sensor", sRole:"Job", ok:"Healthy", down:"Failing", roles:["Catches known attacks","Sees programs, connections and writes","Answers a container's name only","Learns, compares, alerts"],
   problems:"Current problems", noProblems:"No problems.", counters:"Loss counters", cn:{unparsed:"Lines not understood",unresolved:"Events with no container name",notifications_dropped:"Notifications not sent"},
   setL:"Learning period", hoursV:n=>`${n} hours`, setO:"Not profiled (our own parts)", setHow:"Change settings in deploy/.env and restart. This page only shows them.",
+  openHidden:n=>`${n} open alerts do not fit on this page. Settle the ones shown, or use minihids alerts.`, cut:(a,b)=>`Showing ${a} of ${b}. Search to narrow the list.`,
   noKey:"This page needs a key. Run this and open the address it prints:", offline:"Cannot reach the server. What you see is old.", loading:"Loading…",
   staleBanner:"The watcher is not running. Nothing is being watched.", toSensors:"Open sensors" },
 };
@@ -138,10 +140,11 @@ function h(tag, props = {}, ...kids) {
 }
 const set = changes => { Object.assign(S, changes); render(); };
 const code = x => h("code", {}, x);
-const ago = hours => {
+const span = hours => {
   const [value, unit] = hours < 1 ? [Math.max(1, Math.round(hours * 60)), t.units[0]] : hours < 48 ? [Math.round(hours), t.units[1]] : [Math.round(hours / 24), t.units[2]];
-  return t.ago(`${value} ${unit}`);
+  return `${value} ${unit}`;
 };
+const ago = hours => t.ago(span(hours));
 const title = a => a.t === "crit" ? a.reason : t.did[a.kind] || t.did.many;
 const subject = a => a.target || a.bin || (a.t === "crit" ? a.ev : a.reason);
 const short = (name, max = 16) => name.length > max ? `${name.slice(0, max - 1)}…` : name;
@@ -211,14 +214,16 @@ function timeline() {
 
 function sensors() {
   const has = word => D.problems.some(p => p.toLowerCase().includes(word));
-  return [["Falco", 0, has("falco")], ["Tetragon", 1, has("tetragon")], ["docker-proxy", 2, has("docker")], ["core", 3, !D.running]]
+  const ours = !D.running || D.problems.some(p => !/falco|tetragon|docker/i.test(p));
+  return [["Falco", 0, has("falco")], ["Tetragon", 1, has("tetragon")], ["docker-proxy", 2, has("docker")], ["core", 3, ours]]
     .map(([name, role, bad]) => ({name, role, state:!D.running && role !== 3 ? "unknown" : bad ? "down" : "ok"}));
 }
 
 function kpis() {
-  const open = openAlerts(), crit = open.filter(a => a.t === "crit").length, fresh = open.length - crit;
+  const {crit, new:fresh} = D.open;
   const level = crit ? 2 : fresh ? 1 : 0;
-  const blind = !D.running || S.offline;
+  // while partly blind, "calm" and "raised" are not known; a known attack still is
+  const blind = level < 2 && (!D.running || S.offline || D.problems.length > 0);
   const threat = h("div", {class:"kpi threat " + (blind ? "unknown" : ["low", "mid", "high"][level])}, h("div", {class:"l"}, t.threat),
     h("div", {class:"v"}, blind ? t.unknown : t.lvl[level]),
     h("div", {class:"levels", "aria-hidden":"true"}, [0, 1, 2].map(i => h("i", {class:!blind && i <= level ? "on" : ""}))),
@@ -366,7 +371,7 @@ function curve() {
     [0, 4, 8, last].map(i => h("text", {x:x(i), y:H - 4, "text-anchor":"middle"}, label(at(i)))));
   const verdict = hours < 6 ? ["", t.early] : data[last] - data[last - 3] <= 1 ? ["good", t.settled] : ["new", t.rising];
   return panel([h("h2", {}, t.curve), h("span", {class:`badge ${verdict[0]}`}, verdict[1])],
-    h("div", {style:"padding:10px 16px"}, h("p", {class:"sub", style:"margin:0 0 6px"}, t.curveSub(label(hours).replace(/[hm]$/, ""))), svg));
+    h("div", {style:"padding:10px 16px"}, h("p", {class:"sub", style:"margin:0 0 6px"}, t.curveSub(span(hours))), svg));
 }
 
 function boxPage(c) {
@@ -384,6 +389,7 @@ function boxPage(c) {
         h("td", {}, h("div", {class:"meter", style:"width:100%"}, h("i", {style:`width:${c.kinds[k] / most * 100}%;background:var(--k-${k})`}))),
         h("td", {class:"tight"}, String(c.kinds[k])))))))),
     panel([h("h2", {}, t.learnedList), h("div", {class:"filters"}, h("input", {type:"search", id:"keyq", value:S.keyq, placeholder:t.find, "aria-label":t.find, oninput:e => set({keyq:e.target.value})})), kindLegend()],
+      keys.length > shown.length ? h("p", {class:"sub", style:"padding:8px 16px;margin:0"}, t.cut(shown.length, keys.length)) : null,
       shown.length ? h("div", {class:"table-wrap"}, h("table", {}, h("tbody", {}, shown.map(k => h("tr", {},
         h("td", {class:"tight"}, h("span", {class:"sw", style:`display:inline-block;background:var(--k-${k.kind});margin-inline-end:8px`}), t.kind[k.kind]),
         h("td", {}, code(k.parts.join("  |  "))),
@@ -434,7 +440,7 @@ function drawer() {
           row(t.status, statusBadge(a.status)), c ? row(t.image, code(`sha256:${c.image}`)) : null)),
         !rule && c ? h("div", {}, h("h2", {style:"margin-bottom:8px"}, t.behaviours), h("div", {style:"margin-bottom:8px"}, stack(c)), kindLegend()) : null),
       h("footer", {},
-        h("button", {class:"btn primary", onclick:() => mark([a.id], "normal")}, rule ? t.closeIt : t.addUsual),
+        h("button", {class:"btn primary", onclick:() => mark([a.id], "normal")}, rule || !a.kind ? t.closeIt : t.addUsual),
         h("button", {class:"btn danger", onclick:() => mark([a.id], "dangerous")}, t.danger),
         h("span", {class:"sub"}, t.noblock)))];
 }
@@ -459,7 +465,7 @@ function render() {
   const focused = document.activeElement?.id, caret = document.activeElement?.selectionStart;
   const scrolled = [".feed", ".drawer .body"].map(q => [q, document.querySelector(q)?.scrollTop || 0]);
   document.querySelector(".tip")?.remove();
-  const open = openAlerts().length, status = !D.running ? t.stopped : D.problems.length ? t.partly : t.running;
+  const open = D.open.crit + D.open.new, status = !D.running ? t.stopped : D.problems.length ? t.partly : t.running;
   const nav = h("aside", {}, h("div", {class:"logo"}, icon("M12 2l8 3v6c0 5-3.5 9-8 11-4.5-2-8-6-8-11V5z"), "miniHids"),
     h("nav", {}, Object.keys(PAGES).map(p => h("button", {"aria-current":S.page === p ? "page" : false, onclick:() => { detail = null; set({page:p, box:null, open:null, sel:new Set(), confirm:null}); }},
       icon(ICONS[p]), h("span", {}, t[p]), p === "alerts" && open ? h("span", {class:"n"}, String(open)) : null))),
@@ -468,7 +474,8 @@ function render() {
     S.page === "overview" ? h("div", {class:"seg", role:"group"}, [1, 24, 168].map(r => h("button", {"aria-pressed":String(S.range === r), onclick:() => set({range:r})}, t.range[r]))) : null,
     h("button", {class:"btn", onclick:() => { const lang = S.lang === "ar" ? "en" : "ar"; keep("lang", lang); set({lang}); }}, S.lang === "ar" ? "English" : "العربية"),
     h("button", {class:"btn", "aria-label":"theme", onclick:() => { keep("theme", S.dark ? "light" : "dark"); set({dark:!S.dark}); }}, S.dark ? "☀" : "☾"));
-  const fault = S.offline ? t.offline : !D.running ? t.staleBanner : D.problems.join("  |  ");
+  const fault = [S.offline ? t.offline : !D.running ? t.staleBanner : D.problems.join("  |  "),
+    D.open_hidden ? t.openHidden(D.open_hidden) : ""].filter(Boolean).join("  |  ");
   const banner = fault ? h("div", {class:"banner", role:"alert"}, h("span", {class:"shape crit"}), h("span", {style:"margin-inline-end:auto"}, h("bdi", {}, fault)),
     h("button", {class:"btn", onclick:() => set({page:"sensors", box:null})}, t.toSensors)) : null;
   root.replaceChildren(...[h("div", {class:"shell"}, nav, h("div", {style:"min-width:0"}, top, h("main", {}, banner, PAGES[S.page]()))),

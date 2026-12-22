@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import re
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
@@ -17,6 +18,7 @@ from hids.live.dashboard.state import container, overview
 from hids.live.engine import Engine
 
 MAX_BODY = 4 * 1024
+_LOOPBACK = re.compile(r"(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?")
 _STATIC = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
            "/app.js": ("app.js", "text/javascript")}
 _HEADERS = {
@@ -30,7 +32,6 @@ _HEADERS = {
 
 
 def make_dashboard_server(engine: Engine, token: str, host: str = "127.0.0.1", port: int = 8733,
-                          public_port: int | None = None,
                           learn_hours: float = 72) -> ThreadingHTTPServer:
     wanted = f"Bearer {token}".encode()
 
@@ -70,7 +71,7 @@ def make_dashboard_server(engine: Engine, token: str, host: str = "127.0.0.1", p
                 return self._error(401, "token required")
             origin = self.headers.get("Origin")
             if (self.headers.get("Content-Type") != "application/json"
-                    or origin is not None and origin not in self._origins()):
+                    or origin is not None and origin != f"http://{self.headers['Host']}"):
                 return self._error(403, "cross-site request")
             action = {"/api/mark": _mark, "/api/approve": _approve,
                       "/api/forget": _forget}.get(self.path)
@@ -91,17 +92,10 @@ def make_dashboard_server(engine: Engine, token: str, host: str = "127.0.0.1", p
                 return self._error(400, str(e))
             self._json(200, result)
 
-        def _port(self) -> int:
-            return public_port or self.server.server_address[1]
-
-        def _hosts(self) -> set[str]:
-            return {f"{name}:{self._port()}" for name in ("127.0.0.1", "localhost", "[::1]")}
-
-        def _origins(self) -> set[str]:
-            return {f"http://{host}" for host in self._hosts()}
-
         def _host_ok(self) -> bool:
-            return self.headers.get("Host", "") in self._hosts()
+            """A loopback name, on any port so that forwarding works. A rebinding attack
+            arrives under the attacker's own name."""
+            return bool(_LOOPBACK.fullmatch(self.headers.get("Host", "")))
 
         def _token_ok(self) -> bool:
             given = self.headers.get("Authorization", "").encode("utf-8", "replace")

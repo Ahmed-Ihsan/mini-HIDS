@@ -54,19 +54,20 @@ services:
              "import os, sys; sys.exit(not os.path.exists('/run/minihids/falco.yaml'))"]
       interval: 5s
 
-  dashboard:              # http://127.0.0.1:8733, address with key: deploy/minihids dashboard-url
+  dashboard:              # address with key: deploy/minihids dashboard-url
     <<: [*service, *hardened]
     image: minihids:0.1.0
     command: ["dashboard"]
     user: "65532:65532"
     depends_on: [core]
     networks: [internal, local]
-    ports: ["127.0.0.1:${MINIHIDS_DASHBOARD_PORT:-8733}:8733"]   # this host only
+    # This host only, on a port under 1024: no other user can take it while we are down.
+    ports: ["127.0.0.1:${MINIHIDS_DASHBOARD_PORT:-833}:8733"]
     labels: {io.minihids.component: dashboard}
     environment:
       MINIHIDS_DATA: /var/lib/minihids
       MINIHIDS_DASHBOARD_LISTEN: 0.0.0.0
-      MINIHIDS_DASHBOARD_PORT: ${MINIHIDS_DASHBOARD_PORT:-8733}
+      MINIHIDS_DASHBOARD_PORT: ${MINIHIDS_DASHBOARD_PORT:-833}
       MINIHIDS_LEARN_HOURS: ${MINIHIDS_LEARN_HOURS:-72}
       MINIHIDS_NOTIFY_URL: ${MINIHIDS_NOTIFY_URL:-}
     tmpfs: [/tmp]

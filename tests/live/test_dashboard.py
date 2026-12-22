@@ -1,12 +1,15 @@
 import http.client
 import json
+import re
 import stat
 import threading
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 
 from hids.live import cli
+from hids.live.dashboard import state
 from hids.live.alerts import Alerts
 from hids.live.dashboard.server import make_dashboard_server
 from hids.live.dashboard.state import container, overview
@@ -215,3 +218,69 @@ def test_dashboard_url(tmp_path, capsys, monkeypatch):
     assert cli.main(["dashboard-url", "--data", str(tmp_path)]) == 0
     assert capsys.readouterr().out.strip() == url
     assert not (tmp_path / "token").exists()   # not the Falco one
+
+
+def raise_alert(engine, reason, at, source="profile", status=None):
+    alert = engine._raise(source, "warning", WEB, reason, "x", at, A)
+    if status:
+        engine.store.set_alert_status(alert.id, status)
+
+
+def test_an_old_open_alert_is_never_pushed_out(engine, monkeypatch):
+    monkeypatch.setattr(state, "MAX_ALERTS", 3)
+    raise_alert(engine, "Terminal shell in container", T0, source="falco")
+    for i in range(10):
+        raise_alert(engine, f"noise {i}", T0 + (i + 1) * H, status="normal")
+    shown = overview(engine, LATER)
+    assert len(shown["alerts"]) == 3 and shown["alerts_total"] == 11
+    assert "Terminal shell in container" in [a["reason"] for a in shown["alerts"]]
+    assert (shown["open"], shown["open_hidden"]) == ({"crit": 1, "new": 0}, 0)
+    assert [a["last_seen"] for a in shown["alerts"]] == sorted(
+        (a["last_seen"] for a in shown["alerts"]), reverse=True)
+
+
+def test_open_alerts_beyond_the_cap_are_counted(engine, monkeypatch):
+    monkeypatch.setattr(state, "MAX_ALERTS", 2)
+    raise_alert(engine, "shell", T0, source="falco")
+    for i in range(3):
+        raise_alert(engine, f"new {i}", T0 + (i + 1) * H)
+    shown = overview(engine, LATER)
+    assert shown["open"] == {"crit": 1, "new": 3} and shown["open_hidden"] == 2
+    assert "shell" in [a["reason"] for a in shown["alerts"]]
+
+
+def test_control_characters_are_shown_not_obeyed(engine, profiles, store):
+    nasty = ProfileKey("write", ("/tmp/‮gnp.sh", "/tmp/a\nparent /usr/sbin/nginx"))
+    profiles.observe(WEB, nasty, T0)
+    engine._raise("profile", "warning", WEB, "new write: ‮x", "a\x1b[2Jb⁦c", LATER, nasty)
+    store.set_meta("problems", ["bad ‮ thing"])
+    text = json.dumps([overview(engine, LATER), container(engine, "web", LATER)],
+                      ensure_ascii=False)
+    assert not any(c in text for c in "‮⁦\x1b") and "\\\\u202e" in text
+    (key,) = container(engine, "web", LATER)["keys"]
+    assert "\n" not in key["parts"][1]
+
+
+def test_any_loopback_port_is_accepted_but_origin_must_match(server):
+    forwarded = {"Host": "localhost:9999"}
+    assert call(server, "GET", "/api/state", headers=forwarded)[0] == 200
+    ok = dict(forwarded, Origin="http://localhost:9999")
+    assert call(server, "POST", "/api/approve", {"all": True}, headers=ok)[0] == 200
+    other = dict(forwarded, Origin="http://localhost:3000")
+    assert call(server, "POST", "/api/approve", {"all": True}, headers=other)[0] == 403
+    assert call(server, "GET", "/api/state", headers={"Host": "localhost.evil.example:833"})[0] == 403
+
+
+def test_new_key(tmp_path, capsys):
+    assert cli.main(["dashboard-url", "--data", str(tmp_path)]) == 0
+    old = capsys.readouterr().out
+    assert cli.main(["dashboard-url", "--data", str(tmp_path), "--new-key"]) == 0
+    new = capsys.readouterr().out
+    assert new != old and new.strip().endswith((tmp_path / "web-token").read_text())
+
+
+def test_published_port_cannot_be_taken_by_another_user():
+    """While the dashboard is down, a port under 1024 cannot be taken over to collect keys."""
+    compose = (Path(__file__).parents[2] / "deploy" / "compose.yaml").read_text()
+    (port,) = re.findall(r"127\.0\.0\.1:\$\{MINIHIDS_DASHBOARD_PORT:-(\d+)\}:8733", compose)
+    assert int(port) < 1024
