@@ -21,6 +21,7 @@ from hids.live.store import Store
 
 FALCO_DROP_RULE = "Falco internal: syscall event drop"
 HOST = Container("host", "")
+_WATCH_STEP_S = 60  # most a single health check may add: a gap means we were not watching
 NEW_PER_MINUTE = 30  # per container; beyond it, unique names would fill disk and phones
 _FLOOD = "too many new behaviours: further ones are only counted"
 
@@ -37,13 +38,25 @@ class Engine:
         self.notifier = notifier
         self.health = health
         self._lock = threading.RLock()
-        self._notified: set[str] = set()
+        self._notified: set[str] = set(store.get_meta("notified", []))  # across restarts
+        self._checks = 0
+        self._falco_failures = 0
+        self._expected: set[str] = set()
+        self._ignored: set[str] = set()
         self._recent: defaultdict[Container, deque] = defaultdict(deque)
         self._full: set[str] = set()
+        self._checked_at: datetime | None = None
 
     def count(self, name: str) -> None:
         with self._lock:
             self.health.count(name)
+
+    def expect(self, kinds: set[str], now: datetime) -> None:
+        """Event kinds that are never quiet in this install. Their absence means a tracing
+        policy did not load, which exec events would hide."""
+        self._expected = kinds
+        for kind in kinds:
+            self.health.seen(f"tetragon {kind} events", now)
 
     def handle_line(self, line: str, now: datetime) -> None:
         """One line of the Tetragon export file."""
@@ -55,6 +68,8 @@ class Engine:
                 self.health.count("unparsed")
                 return
             if event:
+                if event.kind in self._expected:
+                    self.health.seen(f"tetragon {event.kind} events", now)
                 self.handle_event(event, now)
 
     def handle_event(self, e: Event, now: datetime) -> None:
@@ -62,6 +77,9 @@ class Engine:
             container = self.resolver.resolve(e.container_id)
             if container is None:
                 self.health.count("unresolved")
+                return
+            if container.ignored:  # our sensors: not profiled, but Falco still watches them
+                self._ignored.add(container.name)
                 return
             self._notice_new_image(container, now)
             key = profile_key(e)
@@ -87,10 +105,40 @@ class Engine:
     def approve(self, name: str, now: datetime) -> list[Alert]:
         """Start watching `name`; what appeared during review becomes alerts."""
         with self._lock:
-            container = self.latest(name, now)
-            return [self._raise("profile", "warning", container, _reason(key),
-                                "seen during review", now, key)
-                    for key in self.profiles.approve(container, now)]
+            return self._approve(self.latest(name, now), now)
+
+    def approve_all(self, now: datetime) -> list[tuple[str, int]]:
+        """Every profile that finished learning, with the alerts each one raised."""
+        with self._lock:
+            return [(c.name, len(self._approve(c, now)))
+                    for c, state in self.profiles.list(now) if state == "review"]
+
+    def rates(self, now: datetime) -> list[tuple[Container, float, int, int]]:
+        """Per watched container: hours actually watched since approval, profile alerts
+        raised in them that were not dangerous, and Falco alerts in the same period."""
+        watched = self.store.get_meta("watched_s", 0)
+        alerts = self.alerts.list()
+        rates = []
+        for container, state in self.profiles.list(now):
+            if state != "watching":
+                continue
+            approved = self.profiles.approved_at(container)
+            hours = (watched - self.store.get_meta(_approval_key(container), 0)) / 3600
+            since = [a for a in alerts if a.first_seen > approved]
+            profile = sum(a.source == "profile" and a.severity == "warning"
+                          and a.status != "dangerous" and a.container == container
+                          for a in since)
+            falco = sum(a.source == "falco" and a.container.name == container.name
+                        for a in since)
+            rates.append((container, hours, profile, falco))
+        return rates
+
+    def _approve(self, container: Container, now: datetime) -> list[Alert]:
+        if self.profiles.state(container, now) == "review":
+            self.store.set_meta(_approval_key(container), self.store.get_meta("watched_s", 0))
+        return [self._raise("profile", "warning", container, _reason(key),
+                            "seen during review", now, key)
+                for key in self.profiles.approve(container, now)]
 
     def forget(self, name: str, number: int) -> ProfileKey:
         """Remove the learned key with that number, as `show` lists it."""
@@ -112,20 +160,30 @@ class Engine:
 
     def check_health(self, now: datetime, falco_health_url: str | None = None) -> None:
         with self._lock:
-            if falco_health_url:
-                self.health.report("falco", None if _answers(falco_health_url)
-                                   else "falco health check failed")
+            if falco_health_url:  # twice in a row: it starts after us
+                self._falco_failures = (0 if _answers(falco_health_url)
+                                        else self._falco_failures + 1)
+                self.health.report("falco", "falco health check failed"
+                                   if self._falco_failures >= 2 else None)
             self.health.report("docker", getattr(self.resolver, "problem", None))
             if self._full:
                 self.health.report("profiles", "profile full, no longer learning: "
                                    + ", ".join(sorted(self._full)))
+            if self._checked_at and not self.health.blind(now):
+                step = min((now - self._checked_at).total_seconds(), _WATCH_STEP_S)
+                self.store.set_meta("watched_s",
+                                    self.store.get_meta("watched_s", 0) + max(step, 0))
+            self._checked_at = now
             problems = self.health.problems(now)
             for problem in problems:
                 if problem not in self._notified:
                     self.notifier.send(Alert(0, "profile", "warning", Container("minihids", ""),
                                              problem, "", 1, now, now, "open"))
-            self._notified = set(problems)
+            self._checks += 1  # just after a restart not everything has been checked twice
+            self._notified = set(problems) | (self._notified if self._checks <= 2 else set())
+            self.store.set_meta("notified", sorted(self._notified))
             self.store.set_meta("problems", problems)
+            self.store.set_meta("ignored", sorted(self._ignored))
             self.store.set_meta("counters", {**self.health.counters,
                                              "notifications_dropped": self.notifier.dropped})
             self.store.set_meta("heartbeat", now.isoformat())
@@ -188,6 +246,10 @@ def tick(engine: Engine, log: Path, now: datetime) -> None:
 def _failed(engine: Engine, error: Exception, now: datetime) -> None:
     print(f"error: {type(error).__name__}: {str(error)!r}", file=sys.stderr, flush=True)
     engine.health.error(f"internal error: {type(error).__name__}", now)
+
+
+def _approval_key(container: Container) -> str:
+    return f"watched_at_approval:{container.name}|{container.image_id}"
 
 
 def _reason(key: ProfileKey) -> str:

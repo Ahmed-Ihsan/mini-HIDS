@@ -9,8 +9,9 @@ import json
 import re
 import socket
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
+OWN_LABEL = "io.minihids.component"  # set on every service we install
 _ID = re.compile(r"[0-9a-f]{12,64}")
 _RECREATE_PREFIX = re.compile(r"^[0-9a-f]{12}_")  # Compose renames while replacing
 _RETRY_GONE_S = 60
@@ -21,6 +22,7 @@ _RETRY_ERROR_S = 5
 class Container:
     name: str
     image_id: str
+    ignored: bool = field(default=False, compare=False)  # one of our own
 
 
 class _UnixConnection(http.client.HTTPConnection):
@@ -66,16 +68,30 @@ class DockerResolver:
 
     def _inspect(self, container_id: str) -> Container | None:
         """`None` if there is no such container; raises if Docker cannot answer."""
+        data = self._get(f"/containers/{container_id}/json")
+        if data is None:
+            return None
+        name = _RECREATE_PREFIX.sub("", data["Name"].lstrip("/"))
+        own = has_own_label(data)
+        if own:  # a container inherits its image's labels: one baked in exempts nothing
+            image = self._get(f"/images/{data['Image']}/json")
+            own = image is None or not has_own_label(image)  # the proxy has no /images
+        return Container(name, data["Image"], ignored=own)
+
+    def _get(self, path: str) -> dict | None:
         connection = _UnixConnection(self._socket_path)
         try:
-            connection.request("GET", f"/containers/{container_id}/json")
+            connection.request("GET", path)
             response = connection.getresponse()
             if response.status == 404:
                 return None
             if response.status != 200:
                 raise http.client.HTTPException(f"status {response.status}")
-            data = json.load(response)
-            name = _RECREATE_PREFIX.sub("", data["Name"].lstrip("/"))
-            return Container(name, data["Image"])
+            return json.load(response)
         finally:
             connection.close()
+
+
+def has_own_label(inspected: dict) -> bool:
+    """Of a container's or an image's inspect."""
+    return OWN_LABEL in ((inspected.get("Config") or {}).get("Labels") or {})

@@ -12,16 +12,18 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from hids.live.alerts import Alerts
+from hids.live.dashboard.server import make_dashboard_server
 from hids.live.engine import Engine, tick
-from hids.live.health import Health
+from hids.live.health import STALE, Health
 from hids.live.identity import DockerResolver
+from hids.live.normalize import visible as safe
 from hids.live.notify import Notifier
 from hids.live.profile import Profiles
+from hids.live.proxy import make_proxy
 from hids.live.server import make_ingest_server
 from hids.live.store import Store
 
 _HEALTH_EVERY_S = 30
-_STALE = timedelta(seconds=3 * _HEALTH_EVERY_S)
 
 
 def data_dir(path: Path) -> Path:
@@ -30,8 +32,8 @@ def data_dir(path: Path) -> Path:
     return path
 
 
-def load_token(data: Path) -> str:
-    file = data / "token"
+def load_token(data: Path, name: str = "token") -> str:
+    file = data / name
     try:
         token = file.read_text().strip()
     except FileNotFoundError:
@@ -39,17 +41,30 @@ def load_token(data: Path) -> str:
     if len(token) >= 32:  # anything shorter is damaged, and an empty one opens the door
         return token
     token = secrets.token_urlsafe(32)
-    draft = data / "token.tmp"
-    draft.unlink(missing_ok=True)
-    with os.fdopen(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
-        f.write(token)
-    draft.replace(file)
+    _write_private(file, token)
     return token
 
 
-def safe(text: str) -> str:
-    """Names and paths are attacker-controlled: nothing may drive the terminal."""
-    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
+def write_falco_config(path: Path, base_url: str, token: str) -> None:
+    """Tell Falco where to send alerts. A file, so the token is not on a command line."""
+    text = ("json_output: true\n"
+            "buffered_outputs: false\n"
+            "http_output:\n"
+            "  enabled: true\n"
+            f'  url: "{base_url.rstrip("/")}/ingest/falco/{token}"\n'
+            "webserver:\n"
+            "  enabled: true\n"
+            "  listen_address: 0.0.0.0\n")
+    _write_private(path, text)
+
+
+def _write_private(path: Path, text: str) -> None:
+    """Replace `path` in one step, readable by its owner only."""
+    draft = path.with_name(path.name + ".tmp")
+    draft.unlink(missing_ok=True)
+    with os.fdopen(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+        f.write(text)
+    draft.replace(path)
 
 
 def _engine(a, notify_url: str | None = None, learn_hours: float = 72) -> Engine:
@@ -65,7 +80,10 @@ def _now() -> datetime:
 
 def _cmd_run(a) -> int:
     engine = _engine(a, a.notify_url, a.learn_hours)
-    server = make_ingest_server(engine, load_token(a.data), port=a.port)
+    token = load_token(a.data)
+    server = make_ingest_server(engine, token, host=a.listen, port=a.port)
+    if a.falco_config:
+        write_falco_config(a.falco_config, a.falco_url or f"http://127.0.0.1:{a.port}", token)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     stop = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -73,6 +91,7 @@ def _cmd_run(a) -> int:
     print(f"watching {a.tetragon_log}; Falco endpoint http://127.0.0.1:{a.port}"
           f"/ingest/falco/<token in {a.data / 'token'}>", flush=True)
     engine.health.seen("tetragon", _now())  # so a sensor that never writes is noticed
+    engine.expect({kind for kind in a.expect_events.split(",") if kind}, _now())
     checked = 0.0
     try:
         while not stop.is_set():
@@ -94,7 +113,7 @@ def _cmd_status(a) -> int:
     engine = _engine(a)
     now = _now()
     beat = engine.store.get_meta("heartbeat")
-    if beat is None or now - datetime.fromisoformat(beat) > _STALE:
+    if beat is None or now - datetime.fromisoformat(beat) > STALE:
         print(f"watcher: not running (last seen {beat or 'never'})")
     else:
         print("watcher: running")
@@ -103,6 +122,9 @@ def _cmd_status(a) -> int:
     for name, value in engine.store.get_meta("counters", {}).items():
         if value:
             print(f"  {name}: {value}")
+    ignored = engine.store.get_meta("ignored", [])
+    if ignored:
+        print(f"  not profiled (our own): {', '.join(map(safe, ignored))}")
     for container, state in engine.profiles.list(now):
         print(f"{safe(container.name)}  {state}  {len(engine.profiles.keys(container))} keys")
     print(f"open alerts: {len(engine.alerts.list('open'))}")
@@ -122,9 +144,37 @@ def _cmd_show(a) -> int:
 
 
 def _cmd_approve(a) -> int:
-    alerts = _engine(a).approve(a.name, _now())
-    print(f"watching {safe(a.name)}; {len(alerts)} alert(s) for what appeared during review")
+    if bool(a.name) == a.all:
+        raise ValueError("give a container name or --all, not both")
+    engine = _engine(a, a.notify_url)
+    if a.all:
+        approved = engine.approve_all(_now())
+    else:
+        approved = [(a.name, len(engine.approve(a.name, _now())))]
+    engine.notifier.close()
+    for name, alerts in approved:
+        print(f"watching {safe(name)}; {alerts} alert(s) for what appeared during review")
+    if not approved:
+        print("nothing is waiting for review")
     return 0
+
+
+def _cmd_rate(a) -> int:
+    rates = _engine(a).rates(_now())
+    for container, hours, profile, falco in rates:
+        print(f"{safe(container.name)}  {_rate(profile, hours)}  (falco: {falco})")
+    if rates:
+        total = sum(profile for _, _, profile, _ in rates)
+        print(f"total  {_rate(total, max(hours for _, hours, _, _ in rates))}")
+    else:
+        print("no container is being watched yet")
+    return 0
+
+
+def _rate(alerts: int, hours: float) -> str:
+    if hours < 1:
+        return f"too soon: {alerts} alert(s) in {hours * 60:.0f} watched minutes"
+    return f"{alerts} alert(s) in {hours:.1f} watched hours = {alerts / hours:.2f}/h"
 
 
 def _cmd_forget(a) -> int:
@@ -147,11 +197,45 @@ def _cmd_mark(a) -> int:
     return 0
 
 
+def _web_token(a) -> str:
+    return load_token(data_dir(a.data), "web-token")  # its own: Falco's must not approve
+
+
+def _cmd_dashboard(a) -> int:
+    server = make_dashboard_server(_engine(a, a.notify_url), _web_token(a), host=a.listen,
+                                   port=a.port, learn_hours=a.learn_hours)
+    print("dashboard ready; `minihids dashboard-url` prints the address", flush=True)
+    with server:
+        server.serve_forever()
+    return 0
+
+
+def _cmd_dashboard_url(a) -> int:
+    if a.new_key:
+        (data_dir(a.data) / "web-token").unlink(missing_ok=True)
+        print("new key; restart the dashboard so that it takes effect", file=sys.stderr)
+    print(f"http://127.0.0.1:{a.public_port}/#key={_web_token(a)}")
+    return 0
+
+
+def _cmd_docker_proxy(a) -> int:
+    server = make_proxy(a.listen, a.docker_socket)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    print(f"answering container lookups on {a.listen}", flush=True)
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
+    env = os.environ.get  # the packaged install is configured this way; flags win
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--data", type=Path, default=Path("data/live"),
+    common.add_argument("--data", type=Path, default=Path(env("MINIHIDS_DATA", "data/live")),
                         help="where profiles, alerts and the token are kept")
-    common.add_argument("--docker-socket", default="/var/run/docker.sock")
+    common.add_argument("--docker-socket",
+                        default=env("MINIHIDS_DOCKER_SOCKET", "/var/run/docker.sock"))
     p = argparse.ArgumentParser(prog="minihids",
                                 description="Alerts when a container does something new.")
     sub = p.add_subparsers(dest="command", required=True)
@@ -162,14 +246,28 @@ def build_parser() -> argparse.ArgumentParser:
         return c
 
     run = command("run", _cmd_run, "watch: follow Tetragon and receive Falco alerts")
-    run.add_argument("--tetragon-log", type=Path, required=True)
-    run.add_argument("--notify-url", help="Falcosidekick URL")
-    run.add_argument("--falco-health", help="Falco /healthz URL")
-    run.add_argument("--learn-hours", type=float, default=72)
-    run.add_argument("--port", type=int, default=8732)
+    log = env("MINIHIDS_TETRAGON_LOG")
+    run.add_argument("--tetragon-log", type=Path, default=log, required=not log)
+    run.add_argument("--notify-url", default=env("MINIHIDS_NOTIFY_URL"), help="Falcosidekick URL")
+    run.add_argument("--falco-health", default=env("MINIHIDS_FALCO_HEALTH"),
+                     help="Falco /healthz URL")
+    run.add_argument("--expect-events", default=env("MINIHIDS_EXPECT_EVENTS", ""),
+                     help="event kinds whose absence is a problem, such as write,connect")
+    run.add_argument("--learn-hours", type=float, default=env("MINIHIDS_LEARN_HOURS", "72"))
+    run.add_argument("--listen", default=env("MINIHIDS_LISTEN", "127.0.0.1"),
+                     help="address the Falco endpoint listens on")
+    run.add_argument("--port", type=int, default=env("MINIHIDS_PORT", "8732"))
+    run.add_argument("--falco-config", type=Path, default=env("MINIHIDS_FALCO_CONFIG"),
+                     help="write Falco's settings, token included, to this file")
+    run.add_argument("--falco-url", default=env("MINIHIDS_FALCO_URL"),
+                     help="how Falco reaches this endpoint")
     command("status", _cmd_status, "is it watching, and what needs you")
     command("show", _cmd_show, "what was learned about a container").add_argument("name")
-    command("approve", _cmd_approve, "start alerting for a container").add_argument("name")
+    approve = command("approve", _cmd_approve, "start alerting for a container")
+    approve.add_argument("name", nargs="?")
+    approve.add_argument("--all", action="store_true", help="every container in review")
+    approve.add_argument("--notify-url", default=env("MINIHIDS_NOTIFY_URL"))
+    command("rate", _cmd_rate, "alerts per watched hour since approval")
     forget = command("forget", _cmd_forget, "remove a learned key")
     forget.add_argument("name")
     forget.add_argument("number", type=int)
@@ -177,6 +275,18 @@ def build_parser() -> argparse.ArgumentParser:
     mark = command("mark", _cmd_mark, "say what an alert was")
     mark.add_argument("id", type=int)
     mark.add_argument("status", choices=["normal", "dangerous"])
+    public = env("MINIHIDS_DASHBOARD_PORT", "8733")
+    board = command("dashboard", _cmd_dashboard, "serve the web dashboard")
+    board.add_argument("--listen", default=env("MINIHIDS_DASHBOARD_LISTEN", "127.0.0.1"))
+    board.add_argument("--port", type=int, default=8733)
+    board.add_argument("--notify-url", default=env("MINIHIDS_NOTIFY_URL"))
+    board.add_argument("--learn-hours", type=float, default=env("MINIHIDS_LEARN_HOURS", "72"))
+    address = command("dashboard-url", _cmd_dashboard_url, "the address to open, with its key")
+    address.add_argument("--public-port", type=int, default=public)
+    address.add_argument("--new-key", action="store_true", help="make the old address useless")
+    proxy = command("docker-proxy", _cmd_docker_proxy,
+                    "answer container lookups, and nothing else, on a unix socket")
+    proxy.add_argument("--listen", required=True, help="path of the socket to create")
     return p
 
 

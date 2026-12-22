@@ -1,0 +1,3 @@
+# only the policies go into the image
+*
+!deploy/policies

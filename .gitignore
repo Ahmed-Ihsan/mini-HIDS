@@ -9,3 +9,6 @@ __pycache__/
 *.pyc
 data/cache/
 .pytest_cache/
+
+# notification secrets for the compose install
+deploy/.env

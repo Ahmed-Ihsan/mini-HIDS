@@ -165,3 +165,55 @@ def test_unreadable_rotated_file_is_skipped_and_flagged(tmp_path):
     log.write_text("z\n")
     lines, cur = read_new(log, cur)
     assert lines == ["z"] and cur.lost
+
+
+def read_all(log, cursor, max_bytes):
+    """Every batch until nothing moves."""
+    batches, lost = [], False
+    while True:
+        lines, moved = read_new(log, cursor, max_bytes)
+        lost = lost or moved.lost
+        if not lines and moved == cursor:
+            return batches, lost
+        cursor = moved
+        if lines:
+            batches.append(lines)
+
+
+def test_backlog_read_in_pieces(tmp_path):
+    log = tmp_path / "tetragon.log"
+    log.write_text("aaa\nbbb\nccc\n")
+    assert read_all(log, Cursor(), max_bytes=9) == ([["aaa", "bbb"], ["ccc"]], False)
+
+
+def test_backlog_across_rotation_in_pieces(tmp_path):
+    log = tmp_path / "tetragon.log"
+    log.write_text("a1\n")
+    _, cur = read_new(log, Cursor())
+    with log.open("a") as f:
+        f.write("a2\na3\na4\n")
+    log.rename(tmp_path / "tetragon-2026-12-22T10-00-00.000.log")
+    (tmp_path / "tetragon-2026-12-22T10-00-01.000.log").write_text("b1\nb2\n")
+    log.write_text("c1\n")
+    batches, lost = read_all(log, cur, max_bytes=6)
+    assert [line for batch in batches for line in batch] == ["a2", "a3", "a4", "b1", "b2", "c1"]
+    assert not lost and max(len(batch) for batch in batches) <= 2
+
+
+def test_endless_line_is_skipped_and_flagged(tmp_path):
+    log = tmp_path / "tetragon.log"
+    log.write_text("x" * 40 + "\nok\n")
+    batches, lost = read_all(log, Cursor(), max_bytes=8)
+    assert lost and batches[-1][-1] == "ok"
+    assert all(len(line) < 8 for batch in batches for line in batch)
+
+
+def test_remaining_rotated_files_are_read_when_ours_is_gone(tmp_path):
+    log = tmp_path / "tetragon.log"
+    log.write_text("a\n")
+    _, cur = read_new(log, Cursor())
+    log.rename(tmp_path / "elsewhere")
+    (tmp_path / "tetragon-2026-12-22T10-00-01.000.log").write_text("b\n")
+    log.write_text("c\n")
+    lines, cur = read_new(log, cur)
+    assert lines == ["b", "c"] and cur.lost

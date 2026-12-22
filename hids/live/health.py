@@ -4,6 +4,8 @@ from __future__ import annotations
 from collections import Counter
 from datetime import datetime, timedelta
 
+STALE = timedelta(seconds=90)  # three missed health checks: the watcher is not running
+
 
 class Health:
     def __init__(self, silent_after: timedelta = timedelta(minutes=10)) -> None:
@@ -37,6 +39,14 @@ class Health:
             self._reported.pop(source, None)
         else:
             self._reported[source] = problem
+
+    def blind(self, now: datetime) -> bool:
+        """Whether behaviour could be passing unseen right now."""
+        limit = self._silent_after
+        return (any(now - last > limit for last in self._seen.values())
+                or ("tetragon" in self._lost and now - self._lost["tetragon"] <= limit)
+                or any(now - when <= limit for when in self._errors.values())
+                or "docker" in self._reported)
 
     def problems(self, now: datetime) -> list[str]:
         limit = self._silent_after

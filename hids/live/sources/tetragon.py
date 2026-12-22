@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -74,44 +75,57 @@ def _kprobe_event(body: dict, time: str) -> Event | None:
                  proto=clip(sock.get("protocol")).removeprefix("IPPROTO_").lower(), **common)
 
 
-def read_new(path: Path, cursor: Cursor) -> tuple[list[str], Cursor]:
-    """Complete lines added since `cursor`, following Tetragon's rotation."""
+def read_new(path: Path, cursor: Cursor,
+             max_bytes: int = 8 * 1024 * 1024) -> tuple[list[str], Cursor]:
+    """Complete lines added since `cursor`, following Tetragon's rotation.
+
+    At most `max_bytes` at a time: after downtime there can be hundreds of megabytes."""
     try:
-        stat = path.stat()
+        current = path.stat().st_ino
     except FileNotFoundError:
         return [], cursor
+    files, lost = _unread_files(path, cursor, current)
     lines: list[str] = []
-    offset, lost = cursor.offset, False
-    if stat.st_ino != cursor.inode:
-        if cursor.inode:
-            lines, lost = _drain_rotated(path, cursor)
-        offset = 0
-    elif stat.st_size < offset:
-        offset = 0
-    new, offset = _complete_lines(path, offset)
-    return lines + new, Cursor(stat.st_ino, offset, lost)
-
-
-def _drain_rotated(path: Path, cursor: Cursor) -> tuple[list[str], bool]:
-    """The rest of the file we were reading and of any rotated after it, and whether
-    something could not be read: Tetragon deletes old files while we look."""
-    lines: list[str] = []
-    found = lost = False
-    for old in sorted(path.parent.glob(f"{path.stem}-*{path.suffix}")):  # named by time
+    budget = max_bytes
+    for file, offset in files:
         try:
-            if not found and old.stat().st_ino != cursor.inode:
-                continue
-            start = 0 if found else cursor.offset
-            found = True
-            lines += _complete_lines(old, start)[0]
+            handle = file.open("rb")
         except OSError:
-            lost = True
-    return lines, lost or not found
+            if file == path:
+                raise
+            lost = True  # Tetragon deletes old files while we look
+            continue
+        with handle:
+            stat = os.fstat(handle.fileno())  # the file opened, not the name asked for
+            if stat.st_size < offset:
+                offset = 0
+            handle.seek(offset)
+            data = handle.read(budget)
+        end = data.rfind(b"\n") + 1
+        if not end and len(data) == max_bytes:  # no line can be this long
+            return lines, Cursor(stat.st_ino, offset + len(data), True)
+        lines += data[:end].decode(errors="replace").split("\n")[:-1]
+        cursor = Cursor(stat.st_ino, offset + end, lost)
+        if len(data) == budget:  # there may be more in this file
+            break
+        budget -= len(data)
+    return lines, Cursor(cursor.inode, cursor.offset, lost)
 
 
-def _complete_lines(path: Path, offset: int) -> tuple[list[str], int]:
-    with path.open("rb") as f:
-        f.seek(offset)
-        data = f.read()
-    end = data.rfind(b"\n") + 1
-    return data[:end].decode(errors="replace").split("\n")[:-1], offset + end
+def _unread_files(path: Path, cursor: Cursor, current: int) -> tuple[list, bool]:
+    """(file, offset) for everything not yet read, oldest first, and whether some is gone."""
+    if cursor.inode in (0, current):
+        return [(path, cursor.offset if cursor.inode else 0)], False
+    rotated = sorted(path.parent.glob(f"{path.stem}-*{path.suffix}"))  # named by time
+    inodes = []
+    for old in rotated:
+        try:
+            inodes.append(old.stat().st_ino)
+        except OSError:
+            inodes.append(None)
+    if cursor.inode in inodes:
+        first = inodes.index(cursor.inode)
+        files = [(rotated[first], cursor.offset)] + [(f, 0) for f in rotated[first + 1:]]
+        return files + [(path, 0)], False
+    # ours was deleted; the oldest go first, so what is left came after it
+    return [(f, 0) for f in rotated] + [(path, 0)], True

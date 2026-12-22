@@ -9,4 +9,6 @@ spec:
     selectors:
     - matchNamespaces:
       - {namespace: Pid, operator: NotIn, values: ["host_ns"]}
-      matchArgs: [{index: 1, operator: Equal, values: ["2"]}]
+      matchArgs:
+      - {index: 0, operator: Prefix, values: ["/"]}   # not pipes or sockets
+      - {index: 1, operator: Equal, values: ["2"]}    # write

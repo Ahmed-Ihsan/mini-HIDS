@@ -1,3 +1,5 @@
+import sqlite3
+
 import pytest
 
 from hids.live.alerts import Alerts
@@ -56,3 +58,28 @@ def test_bad_mark_raises(alerts, alert_id, status):
     add(alerts)
     with pytest.raises(ValueError):
         alerts.mark(alert_id, status)
+
+
+def test_read_then_write_holds_the_write_lock(store, tmp_path):
+    other = sqlite3.connect(tmp_path / "live.db", timeout=0, isolation_level=None)
+    with store.transaction():
+        with pytest.raises(sqlite3.OperationalError):
+            other.execute("BEGIN IMMEDIATE")
+    other.execute("BEGIN IMMEDIATE")        # released afterwards
+    other.execute("ROLLBACK")
+
+
+@pytest.mark.parametrize("method,operation", [
+    ("standing_alert", lambda s: s.add_alert("falco", "n", "w", "i", "r", "e", T0, None, None)),
+    ("keys", lambda s: s.approve_profile(1, T0)),
+])
+def test_lookup_happens_inside_the_transaction(store, monkeypatch, method, operation):
+    real, inside = getattr(store, method), []
+
+    def spy(*args):
+        inside.append(store._db.in_transaction)
+        return real(*args)
+
+    monkeypatch.setattr(store, method, spy)
+    operation(store)
+    assert inside == [True]

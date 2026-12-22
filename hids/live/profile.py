@@ -52,6 +52,10 @@ class Profiles:
         return [(number, ProfileKey(kind, tuple(parts)))
                 for number, kind, parts in self._store.keys(self._row(c)["id"], status)]
 
+    def approved_at(self, c: Container) -> datetime | None:
+        when = self._row(c)["approved_at"]
+        return datetime.fromisoformat(when) if when else None
+
     def approve(self, c: Container, now: datetime) -> list[ProfileKey]:
         """Start watching. Returns what appeared during review: it was not accepted."""
         row = self._row(c)

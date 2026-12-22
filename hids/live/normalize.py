@@ -36,6 +36,12 @@ class ProfileKey:
     parts: tuple[str, ...]
 
 
+def visible(text: str) -> str:
+    """Names, paths and command lines are chosen by whoever runs in the container: show control
+    and direction-changing characters instead of obeying them."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
+
+
 def profile_key(e: Event) -> ProfileKey:
     if e.kind == "exec":
         # `docker exec` records runc or the shim as the parent, seemingly at random

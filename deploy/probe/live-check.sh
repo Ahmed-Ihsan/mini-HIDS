@@ -32,6 +32,6 @@ echo "--- alerts for the probe"
 uv run minihids alerts --data "$work" | grep -A1 ' minihids-probe ' | cut -c1-200
 
 "${compose[@]}" stop falco >/dev/null 2>&1
-sleep 40
+sleep 75   # two failed health checks
 echo "--- status with Falco stopped"; uv run minihids status --data "$work" | head -4
 echo "--- watcher log"; tail -5 "$work/run.log"
