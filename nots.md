@@ -59,6 +59,6 @@
 - استثناء لإنذار Falco الكاذب مع فحص صحة Postgres (`pg_isready`).
 
 ## اختبار الإنذارات الكاذبة (جارٍ)
-- 2026-12-23 بعد 03:00: راجع ما تعلمته الأداة ثم `deploy/minihids approve --all`.
+- 2026-12-23 بعد 03:20: راجع ما تعلمته الأداة ثم `deploy/minihids approve --all`.
 - بعد 24 ساعة مراقبة على الأقل: `deploy/minihids rate` و`deploy/minihids alerts`.
 - لإيقاف كل شيء: `docker compose -f deploy/compose.yaml down`
