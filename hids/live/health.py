@@ -4,6 +4,8 @@ from __future__ import annotations
 from collections import Counter
 from datetime import datetime, timedelta
 
+STALE = timedelta(seconds=90)  # three missed health checks: the watcher is not running
+
 
 class Health:
     def __init__(self, silent_after: timedelta = timedelta(minutes=10)) -> None:

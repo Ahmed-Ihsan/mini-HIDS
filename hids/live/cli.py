@@ -12,8 +12,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from hids.live.alerts import Alerts
+from hids.live.dashboard.server import make_dashboard_server
 from hids.live.engine import Engine, tick
-from hids.live.health import Health
+from hids.live.health import STALE, Health
 from hids.live.identity import DockerResolver
 from hids.live.notify import Notifier
 from hids.live.profile import Profiles
@@ -22,7 +23,6 @@ from hids.live.server import make_ingest_server
 from hids.live.store import Store
 
 _HEALTH_EVERY_S = 30
-_STALE = timedelta(seconds=3 * _HEALTH_EVERY_S)
 
 
 def data_dir(path: Path) -> Path:
@@ -31,8 +31,8 @@ def data_dir(path: Path) -> Path:
     return path
 
 
-def load_token(data: Path) -> str:
-    file = data / "token"
+def load_token(data: Path, name: str = "token") -> str:
+    file = data / name
     try:
         token = file.read_text().strip()
     except FileNotFoundError:
@@ -117,7 +117,7 @@ def _cmd_status(a) -> int:
     engine = _engine(a)
     now = _now()
     beat = engine.store.get_meta("heartbeat")
-    if beat is None or now - datetime.fromisoformat(beat) > _STALE:
+    if beat is None or now - datetime.fromisoformat(beat) > STALE:
         print(f"watcher: not running (last seen {beat or 'never'})")
     else:
         print("watcher: running")
@@ -201,6 +201,25 @@ def _cmd_mark(a) -> int:
     return 0
 
 
+def _web_token(a) -> str:
+    return load_token(data_dir(a.data), "web-token")  # its own: Falco's must not approve
+
+
+def _cmd_dashboard(a) -> int:
+    server = make_dashboard_server(_engine(a, a.notify_url), _web_token(a), host=a.listen,
+                                   port=a.port, public_port=a.public_port,
+                                   learn_hours=a.learn_hours)
+    print("dashboard ready; `minihids dashboard-url` prints the address", flush=True)
+    with server:
+        server.serve_forever()
+    return 0
+
+
+def _cmd_dashboard_url(a) -> int:
+    print(f"http://127.0.0.1:{a.public_port}/#key={_web_token(a)}")
+    return 0
+
+
 def _cmd_docker_proxy(a) -> int:
     server = make_proxy(a.listen, a.docker_socket)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
@@ -258,6 +277,16 @@ def build_parser() -> argparse.ArgumentParser:
     mark = command("mark", _cmd_mark, "say what an alert was")
     mark.add_argument("id", type=int)
     mark.add_argument("status", choices=["normal", "dangerous"])
+    public = env("MINIHIDS_DASHBOARD_PORT", "8733")
+    board = command("dashboard", _cmd_dashboard, "serve the web dashboard")
+    board.add_argument("--listen", default=env("MINIHIDS_DASHBOARD_LISTEN", "127.0.0.1"))
+    board.add_argument("--port", type=int, default=8733)
+    board.add_argument("--public-port", type=int, default=public,
+                       help="the port the browser uses, when it differs from --port")
+    board.add_argument("--notify-url", default=env("MINIHIDS_NOTIFY_URL"))
+    board.add_argument("--learn-hours", type=float, default=env("MINIHIDS_LEARN_HOURS", "72"))
+    address = command("dashboard-url", _cmd_dashboard_url, "the address to open, with its key")
+    address.add_argument("--public-port", type=int, default=public)
     proxy = command("docker-proxy", _cmd_docker_proxy,
                     "answer container lookups, and nothing else, on a unix socket")
     proxy.add_argument("--listen", required=True, help="path of the socket to create")

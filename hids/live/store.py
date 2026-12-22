@@ -19,6 +19,11 @@ CREATE TABLE IF NOT EXISTS keys (
     id INTEGER PRIMARY KEY AUTOINCREMENT,   -- never reused: `forget` names keys by it
     profile_id INTEGER NOT NULL, kind TEXT NOT NULL, parts TEXT NOT NULL,
     status TEXT NOT NULL, UNIQUE (profile_id, kind, parts));
+CREATE TABLE IF NOT EXISTS key_times (key_id INTEGER PRIMARY KEY, at TEXT NOT NULL);
+CREATE TRIGGER IF NOT EXISTS keys_born AFTER INSERT ON keys BEGIN   -- in SQL, so that a watcher
+    INSERT OR IGNORE INTO key_times                                 -- started before this
+    VALUES (new.id, strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now'));    -- records it too
+END;
 CREATE TABLE IF NOT EXISTS alerts (
     id INTEGER PRIMARY KEY, source TEXT NOT NULL, severity TEXT NOT NULL,
     name TEXT NOT NULL, image_id TEXT NOT NULL, reason TEXT NOT NULL, evidence TEXT NOT NULL,
@@ -114,6 +119,11 @@ class Store:
         rows = self._query("SELECT id, kind, parts FROM keys WHERE profile_id=? AND status=? "
                            "ORDER BY id", profile_id, status)
         return [(r["id"], r["kind"], json.loads(r["parts"])) for r in rows]
+
+    def key_times(self, profile_id: int) -> dict[int, str]:
+        return {r["id"]: r["at"] for r in self._query(
+            "SELECT keys.id AS id, at FROM keys JOIN key_times ON key_id = keys.id "
+            "WHERE profile_id=?", profile_id)}
 
     # alerts
     def add_alert(self, source: str, severity: str, name: str, image_id: str, reason: str,
