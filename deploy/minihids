@@ -3,4 +3,6 @@
 tty=""
 [ -t 0 ] || tty="-T"
 # shellcheck disable=SC2086
-exec docker compose -f "$(dirname "$0")/compose.yaml" exec $tty core python -m hids.live "$@"
+service=core
+[ "${1:-}" = dashboard-url ] && service=dashboard   # it knows the published port
+exec docker compose -f "$(dirname "$0")/compose.yaml" exec $tty "$service" python -m hids.live "$@"
